@@ -33,6 +33,7 @@ export interface CollectionRecord {
   cover_image_path: string | null;
   sort_order: number;
   binder_gaps?: number[];
+  binder_starts_even?: boolean;
 }
 
 export interface CollectionProgressSummary {
@@ -46,6 +47,7 @@ export interface CollectionProgressSummary {
   owned_entries: number;
   owned_percent: number;
   binder_gaps?: number[];
+  binder_starts_even?: boolean;
 }
 
 export interface CollectionEntryWithCard {

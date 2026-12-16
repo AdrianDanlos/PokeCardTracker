@@ -753,7 +753,7 @@ export function CollectionViewClient({
         ) : collection ? (
           viewMode === "binder" ? (
             <BinderView
-              key={`binder-${collection.collection_id}-${setFilterKey ?? ""}`}
+              key={`binder-${collection.collection_id}-${setFilterKey ?? ""}-${collection.binder_starts_even ? "even" : "odd"}`}
               entries={binderEntries}
               highlightQuery={search}
               gaps={binderGapsEditable ? binderGaps : []}
@@ -761,6 +761,7 @@ export function CollectionViewClient({
                 binderGapsEditable ? changeBinderGaps : undefined
               }
               onToggleOwned={toggleOwned}
+              startsEven={collection.binder_starts_even ?? false}
             />
           ) : (
             <CardGrid

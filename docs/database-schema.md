@@ -50,9 +50,11 @@ Catalog or manual cards. Unique on `(source_id, external_id)`. Several manual ro
 
 ### `collections`
 
-User lists: `user_id`, `name`, `description`, `cover_image_path`, `sort_order`, `binder_gaps`, `created_at`, `updated_at`.
+User lists: `user_id`, `name`, `description`, `cover_image_path`, `sort_order`, `binder_gaps`, `binder_starts_even`, `created_at`, `updated_at`.
 
 `binder_gaps` is an `integer[]` of empty binder slots (0-based positions). Default `'{}'`.
+
+`binder_starts_even` is a `boolean` (default `false`). When true, the binder view pairs pages as 1–2, 3–4, … with collection page 1 on the left of the first spread (for sets that start on an even physical binder page).
 
 ### `collection_entries`
 
@@ -64,7 +66,7 @@ One row per user per card (`unique (user_id, card_id)`). Presence means owned. `
 
 ## Views
 
-- `collection_progress_summary` — collection fields (including `binder_gaps`), `total_entries`, `owned_entries`, `owned_percent`. Owned means an `owned_copies` row for that collection’s user and card. The dashboard reads this view.
+- `collection_progress_summary` — collection fields (including `binder_gaps` and `binder_starts_even`), `total_entries`, `owned_entries`, `owned_percent`. Owned means an `owned_copies` row for that collection’s user and card. The dashboard reads this view.
 - `collection_progress` — same totals without description, cover, sort, or `binder_gaps`.
 
 ## Storage

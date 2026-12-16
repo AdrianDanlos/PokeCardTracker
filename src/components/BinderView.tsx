@@ -47,37 +47,26 @@ function totalPagesForSlotCount(slotCount: number) {
   return Math.max(1, Math.ceil(slotCount / POCKETS_PER_PAGE));
 }
 
-/** Page 1 alone, then spreads 2–3, 4–5, … like an open binder. */
-function totalSpreadsForPageCount(totalPages: number) {
+/** Default: page 1 on the right, then 2–3, 4–5. Even start: 1–2, 3–4, … */
+function totalSpreadsForPageCount(totalPages: number, startsEven: boolean) {
+  if (startsEven) return Math.max(1, Math.ceil(totalPages / 2));
   if (totalPages <= 1) return 1;
   return 1 + Math.ceil((totalPages - 1) / 2);
 }
 
-function spreadNavTitle(spreadIndex: number, totalPages: number) {
-  if (spreadIndex === 0) {
-    return totalPages === 1 ? "Page 1" : "Page 1 of " + totalPages;
+function pagesInSpread(
+  spreadIndex: number,
+  totalPages: number,
+  startsEven: boolean,
+) {
+  if (startsEven) {
+    const left = 2 * spreadIndex;
+    const right = 2 * spreadIndex + 1;
+    return {
+      leftPageIndex: left < totalPages ? left : null,
+      rightPageIndex: right < totalPages ? right : null,
+    };
   }
-  const left = 2 * spreadIndex - 1;
-  const right = Math.min(2 * spreadIndex, totalPages - 1);
-  const label =
-    left === right
-      ? `Page ${left + 1}`
-      : `Pages ${left + 1}–${right + 1}`;
-  return `${label} of ${totalPages}`;
-}
-
-function pageIndexToSpreadIndex(pageIndex: number) {
-  return pageIndex <= 0 ? 0 : Math.ceil(pageIndex / 2);
-}
-
-function spreadJumpLabel(spreadIndex: number, totalPages: number) {
-  if (spreadIndex === 0) return "1";
-  const left = 2 * spreadIndex - 1;
-  const right = Math.min(2 * spreadIndex, totalPages - 1);
-  return left === right ? `${left + 1}` : `${left + 1}–${right + 1}`;
-}
-
-function pagesInSpread(spreadIndex: number, totalPages: number) {
   if (spreadIndex === 0) {
     return { leftPageIndex: null as number | null, rightPageIndex: 0 };
   }
@@ -87,6 +76,55 @@ function pagesInSpread(spreadIndex: number, totalPages: number) {
     leftPageIndex: left < totalPages ? left : null,
     rightPageIndex: right < totalPages ? right : null,
   };
+}
+
+function spreadNavTitle(
+  spreadIndex: number,
+  totalPages: number,
+  startsEven: boolean,
+) {
+  if (!startsEven && spreadIndex === 0) {
+    return totalPages === 1 ? "Page 1" : `Page 1 of ${totalPages}`;
+  }
+  const { leftPageIndex, rightPageIndex } = pagesInSpread(
+    spreadIndex,
+    totalPages,
+    startsEven,
+  );
+  if (leftPageIndex == null) {
+    return `Page 1 of ${totalPages}`;
+  }
+  const leftNum = leftPageIndex + 1;
+  if (rightPageIndex == null) {
+    return `Page ${leftNum} of ${totalPages}`;
+  }
+  const rightNum = rightPageIndex + 1;
+  const label =
+    leftNum === rightNum ? `Page ${leftNum}` : `Pages ${leftNum}–${rightNum}`;
+  return `${label} of ${totalPages}`;
+}
+
+function pageIndexToSpreadIndex(pageIndex: number, startsEven: boolean) {
+  if (startsEven) return Math.floor(pageIndex / 2);
+  return pageIndex <= 0 ? 0 : Math.ceil(pageIndex / 2);
+}
+
+function spreadJumpLabel(
+  spreadIndex: number,
+  totalPages: number,
+  startsEven: boolean,
+) {
+  if (!startsEven && spreadIndex === 0) return "1";
+  const { leftPageIndex, rightPageIndex } = pagesInSpread(
+    spreadIndex,
+    totalPages,
+    startsEven,
+  );
+  if (leftPageIndex == null) return "1";
+  const leftNum = leftPageIndex + 1;
+  if (rightPageIndex == null) return `${leftNum}`;
+  const rightNum = rightPageIndex + 1;
+  return leftNum === rightNum ? `${leftNum}` : `${leftNum}–${rightNum}`;
 }
 
 function useMobileLayout() {
@@ -365,12 +403,14 @@ export function BinderView({
   onGapsChange,
   onToggleOwned,
   highlightQuery = "",
+  startsEven = false,
 }: {
   entries: CollectionEntryWithCard[];
   gaps?: number[];
   onGapsChange?: (gaps: number[]) => void;
   onToggleOwned: (entry: CollectionEntryWithCard) => void;
   highlightQuery?: string;
+  startsEven?: boolean;
 }) {
   const isMobile = useMobileLayout();
   const effectiveGaps = onGapsChange ? gaps : EMPTY_GAPS;
@@ -379,7 +419,7 @@ export function BinderView({
     [entries, effectiveGaps],
   );
   const totalPages = totalPagesForSlotCount(slots.length);
-  const totalSpreads = totalSpreadsForPageCount(totalPages);
+  const totalSpreads = totalSpreadsForPageCount(totalPages, startsEven);
   const maxNavIndex = Math.max(
     0,
     isMobile ? totalPages - 1 : totalSpreads - 1,
@@ -418,10 +458,10 @@ export function BinderView({
   const spreadsWithMatches = useMemo(() => {
     const spreads = new Set<number>();
     for (const page of pagesWithMatches) {
-      spreads.add(pageIndexToSpreadIndex(page));
+      spreads.add(pageIndexToSpreadIndex(page, startsEven));
     }
     return spreads;
-  }, [pagesWithMatches]);
+  }, [pagesWithMatches, startsEven]);
 
   useEffect(() => {
     if (!searchActive || !highlightedIds || highlightedIds.size === 0) return;
@@ -437,10 +477,10 @@ export function BinderView({
     const pageIndex = Math.floor(firstSlot / POCKETS_PER_PAGE);
     const nextNav = isMobile
       ? pageIndex
-      : pageIndexToSpreadIndex(pageIndex);
+      : pageIndexToSpreadIndex(pageIndex, startsEven);
     setNavIndex((i) => (i === nextNav ? i : nextNav));
     // Only jump when the query (or layout) changes — not on every slots recompute.
-  }, [trimmedHighlightQuery, isMobile]);
+  }, [trimmedHighlightQuery, isMobile, startsEven]);
 
   useEffect(() => {
     setNavIndex((i) => Math.min(i, maxNavIndex));
@@ -470,20 +510,20 @@ export function BinderView({
 
   const { leftPageIndex, rightPageIndex } = isMobile
     ? { leftPageIndex: navIndex, rightPageIndex: null as number | null }
-    : pagesInSpread(navIndex, totalPages);
+    : pagesInSpread(navIndex, totalPages, startsEven);
 
   const navTitle = isMobile
     ? `Page ${navIndex + 1} of ${totalPages}`
-    : spreadNavTitle(navIndex, totalPages);
+    : spreadNavTitle(navIndex, totalPages, startsEven);
 
   const jumpItems = useMemo(() => {
     if (isMobile) {
       return buildJumpItems(navIndex, totalPages, (i) => `${i + 1}`);
     }
     return buildJumpItems(navIndex, totalSpreads, (i) =>
-      spreadJumpLabel(i, totalPages),
+      spreadJumpLabel(i, totalPages, startsEven),
     );
-  }, [isMobile, navIndex, totalPages, totalSpreads]);
+  }, [isMobile, navIndex, totalPages, totalSpreads, startsEven]);
 
   return (
     <div className="space-y-4">

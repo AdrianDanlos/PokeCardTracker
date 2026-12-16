@@ -29,6 +29,9 @@ export function CollectionSettingsModal({
   const navigate = useNavigate();
   const [name, setName] = useState(collection.name);
   const [description, setDescription] = useState(collection.description ?? "");
+  const [binderStartsEven, setBinderStartsEven] = useState(
+    () => collection.binder_starts_even ?? false,
+  );
   const [coverUploading, setCoverUploading] = useState(false);
   const [pendingCover, setPendingCover] = useState<File | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -47,7 +50,8 @@ export function CollectionSettingsModal({
     const trimmedDescription = clampCollectionDescription(description.trim()) || null;
     const unchanged =
       trimmedName === collection.name &&
-      trimmedDescription === (collection.description ?? null);
+      trimmedDescription === (collection.description ?? null) &&
+      binderStartsEven === (collection.binder_starts_even ?? false);
 
     if (unchanged) {
       onClose();
@@ -58,6 +62,7 @@ export function CollectionSettingsModal({
       ...collection,
       name: trimmedName,
       description: trimmedDescription,
+      binder_starts_even: binderStartsEven,
     };
     const previous = collection;
     onUpdated(optimistic);
@@ -69,6 +74,7 @@ export function CollectionSettingsModal({
       .update({
         name: trimmedName,
         description: trimmedDescription,
+        binder_starts_even: binderStartsEven,
       })
       .eq("id", collection.collection_id)
       .select("*")
@@ -83,6 +89,7 @@ export function CollectionSettingsModal({
             ...optimistic,
             name: data.name,
             description: data.description,
+            binder_starts_even: data.binder_starts_even ?? false,
           });
         }
         onSaved?.();
@@ -201,6 +208,16 @@ export function CollectionSettingsModal({
           }}
         />
         {coverUploading && <p className="text-xs text-muted">Uploading cover…</p>}
+        <label className="flex cursor-pointer items-center gap-2.5 text-sm text-foreground">
+          <input
+            type="checkbox"
+            className="h-4 w-4 shrink-0 rounded border border-border bg-surface accent-accent"
+            checked={binderStartsEven}
+            onChange={(e) => setBinderStartsEven(e.target.checked)}
+            disabled={collection.collection_id.startsWith("demo-")}
+          />
+          Collection starts on even page
+        </label>
 
         {deleteError && <p className="text-sm text-red-400">{deleteError}</p>}
 
