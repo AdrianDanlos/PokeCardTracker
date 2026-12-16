@@ -38,6 +38,8 @@ export function NewCollectionModal({
         user_id: userData.user.id,
         name: name.trim(),
         description: clampCollectionDescription(description.trim()) || null,
+        // Drag reorder stores 0, 1, 2… A unix timestamp is always after those, so the new row sorts last.
+        sort_order: Math.floor(Date.now() / 1000),
       })
       .select("id, user_id, name, description, cover_image_path, sort_order")
       .single();
