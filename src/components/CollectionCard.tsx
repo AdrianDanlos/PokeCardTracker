@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { ProgressBar } from "@/components/ui/ProgressBar";
-import { coverImageSrc } from "@/lib/images";
+import { COVER_IMAGE_BG, coverImageSrc } from "@/lib/images";
 import { clampCollectionDescription } from "@/lib/collection-limits";
 import {
   collectionOwnedPercentDisplay,
@@ -98,7 +98,10 @@ export function CollectionCard({
       >
       <div className="shrink-0 px-3.5 pt-3.5">
         <div
-          className={`relative aspect-[16/10] w-full overflow-hidden rounded-lg bg-gradient-to-br ${gradient}`}
+          className={`relative aspect-[16/10] w-full overflow-hidden rounded-lg ${
+            cover ? "" : `bg-gradient-to-br ${gradient}`
+          }`}
+          style={cover ? { backgroundColor: COVER_IMAGE_BG } : undefined}
         >
         {cover ? (
           <img src={cover} alt="" className="h-full w-full object-cover" />

@@ -1,6 +1,7 @@
 "use client";
 
 import { CoverImageField } from "@/components/ui/CoverImageField";
+import { COVER_IMAGE_BG } from "@/lib/images";
 import { createClient } from "@/lib/supabase/client";
 import { clampCollectionDescription, MAX_COLLECTION_DESCRIPTION_LENGTH } from "@/lib/collection-limits";
 import type { CollectionProgressSummary } from "@/lib/types";
@@ -116,7 +117,11 @@ export function NewCollectionModal({
           maxLength={MAX_COLLECTION_DESCRIPTION_LENGTH}
           onChange={(e) => setDescription(clampCollectionDescription(e.target.value))}
         />
-        <CoverImageField file={coverFile} onFileChange={setCoverFile} />
+        <CoverImageField
+          file={coverFile}
+          onFileChange={setCoverFile}
+          previewBackground={COVER_IMAGE_BG}
+        />
         {error && <p className="text-sm text-red-400">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>

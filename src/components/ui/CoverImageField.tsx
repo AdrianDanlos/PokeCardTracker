@@ -10,6 +10,8 @@ export function CoverImageField({
   emptyTextClassName = "text-sm",
   existingCoverPath,
   fallbackPreviewUrl,
+  /** Fill behind a transparent preview (collection covers). */
+  previewBackground,
   file,
   onFileChange,
   disabled = false,
@@ -23,6 +25,7 @@ export function CoverImageField({
   existingCoverPath?: string | null;
   /** Shown when no new file is picked (e.g. card image URL or cached path). */
   fallbackPreviewUrl?: string | null;
+  previewBackground?: string;
   file?: File | null;
   onFileChange: (file: File | null) => void;
   disabled?: boolean;
@@ -55,9 +58,14 @@ export function CoverImageField({
 
       <label
         htmlFor={inputId}
-        className={`flex items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-surface ${previewAspectClass} ${previewWrapClassName} ${
+        className={`flex items-center justify-center overflow-hidden rounded-lg border border-dashed border-border ${
+          previewUrl && previewBackground ? "" : "bg-surface"
+        } ${previewAspectClass} ${previewWrapClassName} ${
           disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:border-accent/40"
         }`}
+        style={
+          previewUrl && previewBackground ? { backgroundColor: previewBackground } : undefined
+        }
       >
         {previewUrl ? (
           <img src={previewUrl} alt="" className="h-full w-full object-cover" />

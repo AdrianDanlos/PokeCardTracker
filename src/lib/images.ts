@@ -21,6 +21,9 @@ export function cardImageSrc(imagePath: string | null, imageUrl: string | null) 
   return null;
 }
 
+/** Backdrop for covers that have no opaque background (transparent PNG/WebP). */
+export const COVER_IMAGE_BG = "#16223D";
+
 export function coverImageSrc(coverPath: string | null) {
   if (!coverPath) return null;
   return publicStorageUrl("collection-covers", coverPath);

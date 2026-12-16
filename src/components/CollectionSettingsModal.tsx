@@ -3,6 +3,7 @@ import { CoverImageField } from "@/components/ui/CoverImageField";
 import { clampCollectionDescription, MAX_COLLECTION_DESCRIPTION_LENGTH } from "@/lib/collection-limits";
 import { buildCollectionSetCountDescription } from "@/lib/collection-entry-search";
 import { deleteCollectionById } from "@/lib/api/collections";
+import { COVER_IMAGE_BG } from "@/lib/images";
 import { createClient } from "@/lib/supabase/client";
 import type { CollectionEntryWithCard, CollectionProgressSummary } from "@/lib/types";
 import { useDismissableBackdrop } from "@/lib/useDismissableBackdrop";
@@ -197,6 +198,7 @@ export function CollectionSettingsModal({
         </div>
         <CoverImageField
           existingCoverPath={collection.cover_image_path}
+          previewBackground={COVER_IMAGE_BG}
           file={pendingCover}
           disabled={coverUploading || collection.collection_id.startsWith("demo-")}
           onFileChange={(f) => {
