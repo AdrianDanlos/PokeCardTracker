@@ -79,10 +79,7 @@ export function formatCollectionPriceAmount(
   currency: CollectionDisplayCurrency,
 ): string {
   const symbol = currency === "eur" ? "€" : "$";
-  if (currency === "eur") {
-    return `${symbol}${Math.round(amount)}`;
-  }
-  return `${symbol}${amount.toFixed(2)}`;
+  return `${symbol}${Math.round(amount)}`;
 }
 
 export type CollectionPriceTotalsLine = {
@@ -139,10 +136,8 @@ export function buildPriceTotalsLine(
     totalSum = totalBuckets.usd;
   }
 
-  const ownedRounded =
-    currency === "eur" ? Math.round(ownedSum) : Math.round(ownedSum * 100) / 100;
-  const totalRounded =
-    currency === "eur" ? Math.round(totalSum) : Math.round(totalSum * 100) / 100;
+  const ownedRounded = Math.round(ownedSum);
+  const totalRounded = Math.round(totalSum);
   const ownedFmt = formatCollectionPriceAmount(ownedSum, currency);
   const totalFmt = formatCollectionPriceAmount(totalSum, currency);
   const text =

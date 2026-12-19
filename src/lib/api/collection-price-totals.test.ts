@@ -51,8 +51,8 @@ describe("formatCollectionPriceAmount", () => {
     expect(formatCollectionPriceAmount(12.7, "eur")).toBe("€13");
   });
 
-  it("shows two decimals for USD", () => {
-    expect(formatCollectionPriceAmount(12.7, "usd")).toBe("$12.70");
+  it("rounds USD to whole units", () => {
+    expect(formatCollectionPriceAmount(12.7, "usd")).toBe("$13");
   });
 });
 
@@ -84,5 +84,16 @@ describe("buildPriceTotalsLine", () => {
     const entries = [card(5, null), card(3, null)];
     const line = buildPriceTotalsLine(entries, null);
     expect(line?.text).toBe("Price €8");
+  });
+
+  it("formats USD totals without decimals", () => {
+    const entries = [
+      { owned: true, card: { cardmarket_eur: null, tcgplayer_usd: 4.49 } },
+      { owned: false, card: { cardmarket_eur: null, tcgplayer_usd: 5.51 } },
+    ];
+    const line = buildPriceTotalsLine(entries, null);
+    expect(line?.currency).toBe("usd");
+    expect(line?.text).toMatch(/^Price \$\d+ \/ \$\d+$/);
+    expect(line?.text).not.toMatch(/\.\d/);
   });
 });
