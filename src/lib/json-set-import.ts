@@ -2,6 +2,8 @@ export type JsonSetImportCard = {
   name: string;
   /** Explicit EN TCGdex id, or null for no image. Omit to auto-match. */
   id?: string | null;
+  /** Japanese TCGdex id for pricing (e.g. SV2a-201). */
+  jaId?: string | null;
 };
 
 export type JsonSetImportGroup = {
@@ -15,6 +17,7 @@ export type JsonSetImportRow = {
   enSets: string[];
   name: string;
   id?: string | null;
+  jaId?: string | null;
 };
 
 const APOSTROPHE_RE = /[\u2018\u2019\u201B\u2032`´]/g;
@@ -53,6 +56,17 @@ function parseCard(raw: unknown, context: string): JsonSetImportCard {
       card.id = id;
     } else {
       throw new Error(`${context}: "id" must be a string or null`);
+    }
+  }
+  if ("jaId" in obj) {
+    const jaVal = obj.jaId;
+    if (jaVal === null) card.jaId = null;
+    else if (typeof jaVal === "string") {
+      const jaId = jaVal.trim();
+      if (!jaId) throw new Error(`${context}: "jaId" cannot be an empty string`);
+      card.jaId = jaId;
+    } else {
+      throw new Error(`${context}: "jaId" must be a string or null`);
     }
   }
   return card;
@@ -118,6 +132,7 @@ export function flattenJsonSetImport(groups: JsonSetImportGroup[]): JsonSetImpor
         enSets,
         name: card.name,
         ...(Object.prototype.hasOwnProperty.call(card, "id") ? { id: card.id } : {}),
+        ...(Object.prototype.hasOwnProperty.call(card, "jaId") ? { jaId: card.jaId } : {}),
       });
     }
   }

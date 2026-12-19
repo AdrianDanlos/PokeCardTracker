@@ -6,7 +6,9 @@ import { createClient } from "@/lib/supabase/client";
 import { clampCollectionDescription, MAX_COLLECTION_DESCRIPTION_LENGTH } from "@/lib/collection-limits";
 import type { CollectionProgressSummary } from "@/lib/types";
 import { useDismissableBackdrop } from "@/lib/useDismissableBackdrop";
+import { getErrorMessage } from "@/lib/error-message";
 import { useState } from "react";
+import { toast } from "sonner";
 
 export function NewCollectionModal({
   onClose,
@@ -45,7 +47,9 @@ export function NewCollectionModal({
       .single();
     if (insertError || !data) {
       setLoading(false);
-      setError(insertError?.message ?? "Could not create collection");
+      toast.error(
+        getErrorMessage(insertError, "Could not create collection"),
+      );
       return;
     }
 
@@ -58,7 +62,7 @@ export function NewCollectionModal({
         .upload(path, buf, { upsert: true });
       if (uploadError) {
         setLoading(false);
-        setError(uploadError.message);
+        toast.error(getErrorMessage(uploadError, "Cover upload failed"));
         return;
       }
       const { data: updated, error: coverUpdateError } = await supabase
@@ -69,7 +73,7 @@ export function NewCollectionModal({
         .single();
       if (coverUpdateError) {
         setLoading(false);
-        setError(coverUpdateError.message);
+        toast.error(getErrorMessage(coverUpdateError, "Could not save cover image"));
         return;
       }
       coverPath = updated?.cover_image_path ?? path;

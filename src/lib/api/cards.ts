@@ -8,6 +8,14 @@ import {
   type JsonSetImportGroup,
   type JsonSetImportRow,
 } from "@/lib/json-set-import";
+import { verifyJaTcgdexCardId } from "@/lib/tcgdex-ja-resolve";
+import {
+  applyDevCardPrices,
+  isDevPriceIsolation,
+  readDevCardPrices,
+  writeDevCardPrices,
+} from "@/lib/api/dev-card-prices";
+import { enqueueCardIdsForPricing } from "@/lib/api/card-price-jobs";
 import { createClient } from "@/lib/supabase/client";
 import { DEFAULT_CARD_LANGUAGE, type CardSearchResult, type CardSourceId } from "@/lib/types";
 
@@ -149,6 +157,8 @@ export async function addCardToCollection(params: {
     .maybeSingle();
   if (entryError) throw new Error(entryError.message);
 
+  void enqueueCardIdsForPricing([cardId], params.collectionId);
+
   return {
     cardId,
     entryId: entryRow?.id as string | undefined,
@@ -249,6 +259,7 @@ async function insertManualImportCard(
     setLabel: string;
     name: string;
     enRef: EnCatalogRef | null;
+    jaTcgdexId?: string | null;
     unresolvedReason?: string;
   },
 ): Promise<{ cardId: string; entryId: string; imagePath: string | null }> {
@@ -269,6 +280,7 @@ async function insertManualImportCard(
     .insert({
       source_id: "manual",
       external_id: null,
+      tcgdex_id: params.jaTcgdexId ?? null,
       set_id: setId,
       name: params.name,
       language: DEFAULT_CARD_LANGUAGE,
@@ -355,6 +367,18 @@ export async function importJsonSetToCollection(
     }
 
     const { ref, reason } = await resolveEnCatalogRef(row, enSetIndex);
+    let jaTcgdexId: string | null = null;
+    if (Object.prototype.hasOwnProperty.call(row, "jaId") && row.jaId) {
+      const ok = await verifyJaTcgdexCardId(row.jaId);
+      if (ok) jaTcgdexId = row.jaId;
+      else {
+        unresolved.push({
+          name: row.name,
+          set: row.setLabel,
+          reason: `Japanese TCGdex card not found: ${row.jaId}`,
+        });
+      }
+    }
     const skipImageByChoice =
       Object.prototype.hasOwnProperty.call(row, "id") && row.id === null;
     if (!ref && reason && !skipImageByChoice) {
@@ -376,6 +400,7 @@ export async function importJsonSetToCollection(
       setLabel: row.setLabel,
       name: row.name,
       enRef: ref,
+      jaTcgdexId,
       unresolvedReason: ref ? undefined : reason,
     });
     onCardCommitted?.({
@@ -384,6 +409,7 @@ export async function importJsonSetToCollection(
       entryId: inserted.entryId,
       imagePath: inserted.imagePath,
     });
+    void enqueueCardIdsForPricing([inserted.cardId], collectionId);
     position += 1;
     onProgress?.(i + 1, total);
   }
@@ -419,6 +445,7 @@ export async function createManualCard(
     .insert({
       source_id: "manual",
       external_id: null,
+      tcgdex_id: null,
       set_id: setId,
       name: params.name,
       language: params.language ?? DEFAULT_CARD_LANGUAGE,
@@ -452,6 +479,8 @@ export async function createManualCard(
     onProgress?.("Uploading photo…");
     await uploadCardDisplayImage(card.id as string, params.imageFile);
   }
+
+  void enqueueCardIdsForPricing([card.id as string], params.collectionId);
 
   return entry.id as string;
 }
@@ -490,6 +519,8 @@ export async function updateCardDisplay(params: {
   name: string;
   setName: string;
   clearImage?: boolean;
+  cardmarket_eur?: number | null;
+  tcgplayer_usd?: number | null;
 }) {
   const name = params.name.trim();
   const setName = params.setName.trim();
@@ -502,13 +533,76 @@ export async function updateCardDisplay(params: {
 
   const setId = await upsertSetFromSearch(supabase, "manual", null, setName, params.language);
 
-  const displayPatch: { name: string; set_id: string; image_path?: null; image_url?: null } = {
+  const displayPatch: {
+    name: string;
+    set_id: string;
+    image_path?: null;
+    image_url?: null;
+    cardmarket_eur?: number | null;
+    tcgplayer_usd?: number | null;
+    prices_fetched_at?: string;
+  } = {
     name,
     set_id: setId,
   };
   if (params.clearImage) {
     displayPatch.image_path = null;
     displayPatch.image_url = null;
+  }
+  const priceTouched =
+    Object.prototype.hasOwnProperty.call(params, "cardmarket_eur") ||
+    Object.prototype.hasOwnProperty.call(params, "tcgplayer_usd");
+
+  let devPriceOverlay: {
+    cardmarket_eur: number | null;
+    tcgplayer_usd: number | null;
+    prices_fetched_at: string;
+  } | null = null;
+
+  if (priceTouched) {
+    const prices_fetched_at = new Date().toISOString();
+    if (isDevPriceIsolation()) {
+      const overlayPatch: {
+        cardmarket_eur?: number | null;
+        tcgplayer_usd?: number | null;
+      } = {};
+      if (Object.prototype.hasOwnProperty.call(params, "cardmarket_eur")) {
+        overlayPatch.cardmarket_eur = params.cardmarket_eur ?? null;
+      }
+      if (Object.prototype.hasOwnProperty.call(params, "tcgplayer_usd")) {
+        overlayPatch.tcgplayer_usd = params.tcgplayer_usd ?? null;
+      }
+      const storedOverlay = readDevCardPrices(params.cardId);
+      let dbCm: number | null = null;
+      let dbUsd: number | null = null;
+      if (!storedOverlay) {
+        const { data: current } = await supabase
+          .from("cards")
+          .select("cardmarket_eur, tcgplayer_usd")
+          .eq("id", params.cardId)
+          .maybeSingle();
+        dbCm = (current?.cardmarket_eur as number | null) ?? null;
+        dbUsd = (current?.tcgplayer_usd as number | null) ?? null;
+      }
+      devPriceOverlay = {
+        cardmarket_eur: Object.prototype.hasOwnProperty.call(overlayPatch, "cardmarket_eur")
+          ? (overlayPatch.cardmarket_eur ?? null)
+          : (storedOverlay?.cardmarket_eur ?? dbCm),
+        tcgplayer_usd: Object.prototype.hasOwnProperty.call(overlayPatch, "tcgplayer_usd")
+          ? (overlayPatch.tcgplayer_usd ?? null)
+          : (storedOverlay?.tcgplayer_usd ?? dbUsd),
+        prices_fetched_at,
+      };
+      writeDevCardPrices(params.cardId, devPriceOverlay);
+    } else {
+      if (Object.prototype.hasOwnProperty.call(params, "cardmarket_eur")) {
+        displayPatch.cardmarket_eur = params.cardmarket_eur ?? null;
+      }
+      if (Object.prototype.hasOwnProperty.call(params, "tcgplayer_usd")) {
+        displayPatch.tcgplayer_usd = params.tcgplayer_usd ?? null;
+      }
+      displayPatch.prices_fetched_at = prices_fetched_at;
+    }
   }
 
   const { error } = await supabase.from("cards").update(displayPatch).eq("id", params.cardId);
@@ -518,7 +612,8 @@ export async function updateCardDisplay(params: {
     .from("cards")
     .select(
       `
-        id, source_id, external_id, set_id, name, language,
+        id, source_id, external_id, tcgdex_id, cardmarket_eur, tcgplayer_usd, prices_fetched_at,
+        set_id, name, language,
         image_path, image_url, attrs,
         set:sets ( id, source_id, external_id, name, series, language, release_date, image_path )
       `,
@@ -542,6 +637,10 @@ export async function updateCardDisplay(params: {
     id: string;
     source_id: string;
     external_id: string | null;
+    tcgdex_id: string | null;
+    cardmarket_eur: number | null;
+    tcgplayer_usd: number | null;
+    prices_fetched_at: string | null;
     set_id: string | null;
     name: string;
     language: string;
@@ -555,10 +654,14 @@ export async function updateCardDisplay(params: {
   const setRow =
     setNested == null ? null : Array.isArray(setNested) ? (setNested[0] ?? null) : setNested;
 
-  return {
+  const base = {
     id: raw.id,
     source_id: raw.source_id as CardSourceId,
     external_id: raw.external_id,
+    tcgdex_id: raw.tcgdex_id,
+    cardmarket_eur: raw.cardmarket_eur,
+    tcgplayer_usd: raw.tcgplayer_usd,
+    prices_fetched_at: raw.prices_fetched_at,
     set_id: raw.set_id,
     name: raw.name,
     language: raw.language,
@@ -572,4 +675,15 @@ export async function updateCardDisplay(params: {
         }
       : null,
   };
+
+  if (devPriceOverlay) {
+    return {
+      ...base,
+      cardmarket_eur: devPriceOverlay.cardmarket_eur,
+      tcgplayer_usd: devPriceOverlay.tcgplayer_usd,
+      prices_fetched_at: devPriceOverlay.prices_fetched_at,
+    };
+  }
+
+  return applyDevCardPrices(base);
 }

@@ -1,4 +1,5 @@
 import { CardImage } from "@/components/CardImage";
+import { displayPriceFromCard, formatCardPriceLine } from "@/lib/api/card-prices";
 import { matchesCollectionEntrySearch } from "@/lib/collection-entry-search";
 import type { CollectionEntryWithCard } from "@/lib/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -11,13 +12,18 @@ const EMPTY_GAPS: number[] = [];
 const POCKET_FRAME = "flex w-full flex-col gap-1.5 rounded-lg border-2 p-1.5";
 const POCKET_CAPTION =
   "h-[2lh] shrink-0 text-center text-xs leading-tight line-clamp-2";
+const POCKET_PRICE_CAPTION =
+  "h-[1lh] shrink-0 text-center text-[10px] leading-tight line-clamp-1";
 
 export function buildBinderSlots(
   entries: CollectionEntryWithCard[],
   gaps: number[],
+  options?: { preserveOrder?: boolean },
 ): (CollectionEntryWithCard | null)[] {
   const gapSet = new Set(gaps);
-  const sorted = [...entries].sort((a, b) => a.position - b.position);
+  const sorted = options?.preserveOrder
+    ? [...entries]
+    : [...entries].sort((a, b) => a.position - b.position);
   const slots: (CollectionEntryWithCard | null)[] = [];
   let cardIdx = 0;
   let slot = 0;
@@ -222,6 +228,7 @@ function EmptyPocket() {
     <div className={`${POCKET_FRAME} border-transparent`} aria-hidden>
       <div className="relative aspect-[3/4] w-full rounded-md border border-dashed border-border/60 bg-black/10" />
       <span className={`${POCKET_CAPTION} select-none text-transparent`}>—</span>
+      <span className={`${POCKET_PRICE_CAPTION} select-none text-transparent`}>—</span>
     </div>
   );
 }
@@ -240,6 +247,8 @@ function BinderPocket({
   dimmedBySearch?: boolean;
 }) {
   const owned = entry.owned;
+  const display = displayPriceFromCard(entry.card);
+  const priceLine = display ? formatCardPriceLine(display) : null;
   return (
     <button
       type="button"
@@ -278,6 +287,9 @@ function BinderPocket({
       </div>
       <span className={`${POCKET_CAPTION} text-foreground`}>
         {entry.card.name}
+      </span>
+      <span className={`${POCKET_PRICE_CAPTION} tabular-nums text-muted`}>
+        {priceLine ?? <span className="invisible">—</span>}
       </span>
     </button>
   );
@@ -404,6 +416,7 @@ export function BinderView({
   onToggleOwned,
   highlightQuery = "",
   startsEven = false,
+  preserveEntryOrder = false,
 }: {
   entries: CollectionEntryWithCard[];
   gaps?: number[];
@@ -411,12 +424,17 @@ export function BinderView({
   onToggleOwned: (entry: CollectionEntryWithCard) => void;
   highlightQuery?: string;
   startsEven?: boolean;
+  /** When true, `entries` order is used as-is (e.g. price sort). */
+  preserveEntryOrder?: boolean;
 }) {
   const isMobile = useMobileLayout();
   const effectiveGaps = onGapsChange ? gaps : EMPTY_GAPS;
   const slots = useMemo(
-    () => buildBinderSlots(entries, effectiveGaps),
-    [entries, effectiveGaps],
+    () =>
+      buildBinderSlots(entries, effectiveGaps, {
+        preserveOrder: preserveEntryOrder,
+      }),
+    [entries, effectiveGaps, preserveEntryOrder],
   );
   const totalPages = totalPagesForSlotCount(slots.length);
   const totalSpreads = totalSpreadsForPageCount(totalPages, startsEven);

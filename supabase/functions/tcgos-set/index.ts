@@ -2,8 +2,8 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const TCGOS_ORIGIN = "https://www.thetcgos.com";
 const SITEMAP_PAGES = `${TCGOS_ORIGIN}/sitemap/pages.xml`;
-const IMG_RE =
-  /<img src="(https:\/\/tcgplayer-cdn\.tcgplayer\.com\/product\/(\d+)_in_1000x1000\.jpg)" alt="([^"]*)"/g;
+const CARD_BLOCK_RE =
+  /<img src="(https:\/\/tcgplayer-cdn\.tcgplayer\.com\/product\/(\d+)_in_1000x1000\.jpg)" alt="([^"]*)"[^>]*>[\s\S]*?font-mono[^>]*>([^<]+)/g;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -56,6 +56,27 @@ function scoreSlug(query: string, slug: string): number {
   return score;
 }
 
+function parseSetCodeFromTitle(title: string): string | null {
+  const trimmed = title.trim();
+  const m = trimmed.match(/^([A-Za-z0-9][A-Za-z0-9.+]*)\s*:/);
+  return m ? m[1] : null;
+}
+
+function parseNumberLine(raw: string): { localId: string | null; officialCount: number | null } {
+  const text = raw.replace(/<!--[\s\S]*?-->/g, "").trim();
+  if (!text || /^n\/a/i.test(text)) {
+    return { localId: null, officialCount: null };
+  }
+  const parts = text.split("/").map((p) => p.trim());
+  if (parts.length < 2) return { localId: null, officialCount: null };
+  const localId = parts[0] || null;
+  const officialCount = parseInt(parts[1], 10);
+  return {
+    localId,
+    officialCount: Number.isFinite(officialCount) ? officialCount : null,
+  };
+}
+
 async function fetchText(url: string): Promise<string | null> {
   const res = await fetch(url, {
     headers: { "User-Agent": "PokeCardTracker/1.0 (set import)" },
@@ -66,20 +87,38 @@ async function fetchText(url: string): Promise<string | null> {
 
 function parseCards(html: string) {
   const seen = new Set<string>();
-  const cards: { productId: string; name: string; imageUrl: string }[] = [];
+  const cards: {
+    productId: string;
+    name: string;
+    imageUrl: string;
+    localId: string | null;
+  }[] = [];
+  let officialCount: number | null = null;
+
   let match: RegExpExecArray | null;
-  const re = new RegExp(IMG_RE.source, "g");
+  const re = new RegExp(CARD_BLOCK_RE.source, "g");
   while ((match = re.exec(html))) {
     const productId = match[2];
     if (seen.has(productId)) continue;
     seen.add(productId);
+    const alt = decodeHtml(match[3]);
+    const numberLine = match[4];
+    const stripped = numberLine.replace(/<!--[\s\S]*?-->/g, "").trim();
+    if (/^n\/a/i.test(stripped)) continue;
+
+    const { localId, officialCount: officialFromLine } = parseNumberLine(numberLine);
+    if (officialFromLine != null && officialCount == null) {
+      officialCount = officialFromLine;
+    }
+
     cards.push({
       productId,
-      name: decodeHtml(match[3]),
+      name: alt,
       imageUrl: match[1],
+      localId,
     });
   }
-  return cards;
+  return { cards, officialCount };
 }
 
 function parseSetTitle(html: string): string | null {
@@ -95,7 +134,9 @@ async function resolveSlug(setName: string): Promise<string | null> {
   const direct = `jp-${base}-pokemon-japan`;
   const directUrl = `${TCGOS_ORIGIN}/g/pokemon/sets/${direct}`;
   const directHtml = await fetchText(directUrl);
-  if (directHtml && parseCards(directHtml).length > 0) return direct;
+  if (directHtml && parseCards(directHtml).cards.length > 0) {
+    return direct;
+  }
 
   const sitemap = await fetchText(SITEMAP_PAGES);
   if (!sitemap) return null;
@@ -151,16 +192,19 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Could not load set page" }, 502);
   }
 
-  const cards = parseCards(html);
+  const { cards, officialCount } = parseCards(html);
   if (cards.length === 0) {
     return jsonResponse({ error: "No card images found on set page" }, 502);
   }
 
   const parsedTitle = parseSetTitle(html) ?? setName;
+  const setCode = parseSetCodeFromTitle(parsedTitle);
 
   return jsonResponse({
     setName: parsedTitle,
     slug,
+    setCode,
+    officialCount,
     cards,
   });
 });

@@ -79,6 +79,8 @@ export function ManualCardFormFields({
           label=""
           emptyText="No photo"
           previewAspectClass="aspect-[3/4]"
+          previewContentInsetClassName="p-2"
+          previewImageClassName="max-h-full max-w-full object-contain"
           previewWrapClassName="mx-auto w-full max-w-[120px]"
           actionsWrapClassName="mx-auto w-full max-w-[120px]"
           emptyTextClassName="text-xs"

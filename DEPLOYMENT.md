@@ -1,6 +1,6 @@
 # Deployment (Vercel + Supabase)
 
-One hosted Supabase project for local dev and production. Schema is already applied there. This repo has no `supabase/migrations` folder. `supabase/seed.sql` only inserts `card_sources` (`tcgdex`, `manual`) and does not create tables.
+One hosted Supabase project for local dev and production. Schema is already applied there. Apply new migrations with `npx supabase db push --remote` (or run SQL from `supabase/migrations/` in the dashboard). `supabase/seed.sql` only inserts `card_sources` (`tcgdex`, `manual`) and does not create tables.
 
 Project: **PokeCardTracker** (`https://tqsmiprkliirsyjzmqyq.supabase.co`).
 

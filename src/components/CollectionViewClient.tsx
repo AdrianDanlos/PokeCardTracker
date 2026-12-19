@@ -9,6 +9,11 @@ import { EditCardModal } from "@/components/EditCardModal";
 import { CollectionSettingsModal } from "@/components/CollectionSettingsModal";
 import { ReorderCollectionModal } from "@/components/ReorderCollectionModal";
 import { FilterSelect } from "@/components/ui/FilterSelect";
+import {
+  nextPriceSortMode,
+  PriceSortIcon,
+  priceSortLabel,
+} from "@/components/ui/PriceSortIcon";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import {
   removeEntryFromCollection,
@@ -16,8 +21,13 @@ import {
 } from "@/lib/api/collection-entries";
 import { setCollectionBinderGaps } from "@/lib/api/collections";
 import { setCardOwned } from "@/lib/api/owned";
-import { importTcgplayerSet } from "@/lib/api/tcgplayer-set";
+import {
+  fetchTcgOsSetPayload,
+  persistTcgOsSetToCollection,
+  type TcgplayerSetPayload,
+} from "@/lib/api/tcgplayer-set";
 import { AlertDialog } from "@/components/ui/AlertDialog";
+import { getErrorMessage } from "@/lib/error-message";
 import { clampCollectionDescription } from "@/lib/collection-limits";
 import {
   collectionOwnedPercentDisplay,
@@ -30,6 +40,27 @@ import {
   type JsonSetImportUnresolved,
 } from "@/lib/api/cards";
 import {
+  enqueueEntriesForPricing,
+  getCollectionPriceProgress,
+  isOptimisticCardId,
+  refetchCollectionPrices,
+  subscribeCardPriceUpdates,
+  subscribeCollectionPriceProgress,
+} from "@/lib/api/card-price-jobs";
+import {
+  buildCollectionPriceTotalsLine,
+  collectionDisplayCurrency,
+  collectionNeedsFxConversion,
+} from "@/lib/api/collection-price-totals";
+import {
+  cardHasDisplayPrice,
+  coerceStoredPrice,
+  sortEntriesByDisplayPrice,
+  type PriceSortMode,
+} from "@/lib/api/card-prices";
+import { applyDevCardPrices } from "@/lib/api/dev-card-prices";
+import { fetchUsdToEurRate, getCachedUsdToEur } from "@/lib/api/exchange-rate";
+import {
   collectionEntrySetFilterKey,
   listCollectionSetFilterOptions,
   listCollectionSetNamesFromEntries,
@@ -41,8 +72,19 @@ import {
   type CollectionEntryWithCard,
   type CollectionProgressSummary,
 } from "@/lib/types";
+import { useQueryClient } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+
+export type OwnershipChangePatch = {
+  cardId: string;
+  owned: boolean;
+  ownedLanguage: string | null;
+};
+
+const PRICE_TOOL_ICON_COL = "3rem";
 
 type FilterMode = "all" | "owned" | "missing";
 type CollectionViewMode = "grid" | "binder";
@@ -64,6 +106,51 @@ function segmentButtonClass(active: boolean) {
     active
       ? "bg-accent/15 text-foreground ring-1 ring-accent/40"
       : "text-muted hover:text-foreground"
+  }`;
+}
+
+function hydrateCollectionEntries(
+  entries: CollectionEntryWithCard[],
+): CollectionEntryWithCard[] {
+  return entries.map((entry) => ({
+    ...entry,
+    card: applyDevCardPrices(entry.card),
+  }));
+}
+
+function applyCardPriceUpdate(
+  entries: CollectionEntryWithCard[],
+  cardId: string,
+  prices: {
+    cardmarket_eur: number | null;
+    tcgplayer_usd: number | null;
+    prices_fetched_at: string;
+  },
+  external_id?: string | null,
+): CollectionEntryWithCard[] {
+  return entries.map((entry) =>
+    entry.card_id === cardId || entry.card.id === cardId
+      ? {
+          ...entry,
+          card: {
+            ...entry.card,
+            cardmarket_eur: coerceStoredPrice(prices.cardmarket_eur),
+            tcgplayer_usd: coerceStoredPrice(prices.tcgplayer_usd),
+            prices_fetched_at: prices.prices_fetched_at,
+            external_id: external_id ?? entry.card.external_id,
+          },
+        }
+      : entry,
+  );
+}
+
+function priceToolbarSegmentClass(active: boolean, textSegment = false) {
+  return `flex w-full min-w-0 cursor-pointer items-center justify-center border-0 py-2 text-sm transition first:rounded-l-lg last:rounded-r-lg disabled:cursor-not-allowed disabled:opacity-50 ${
+    textSegment ? "px-3" : "px-0"
+  } ${
+    active
+      ? "bg-accent/15 text-foreground ring-1 ring-accent/40"
+      : "bg-transparent text-foreground hover:text-foreground"
   }`;
 }
 
@@ -91,12 +178,16 @@ export function CollectionViewClient({
   onCollectionDeleted?: () => void;
   onCollectionUpdated?: () => void;
   onBinderGapsSaved?: (gaps: number[]) => void;
-  /** After ownership is persisted so list/cached queries stay in sync when leaving the page. */
-  onOwnershipChanged?: () => void;
+  /** Sync React Query caches immediately when ownership is toggled (not after persist). */
+  onOwnershipChanged?: (change: OwnershipChangePatch) => void;
   initialSearch?: string;
 }) {
+  const queryClient = useQueryClient();
   const [collection, setCollection] = useState(initialCollection);
-  const [entries, setEntries] = useState(initialEntries);
+  const [entries, setEntries] = useState(() =>
+    hydrateCollectionEntries(initialEntries),
+  );
+  const [priceProgressTick, setPriceProgressTick] = useState(0);
   const [binderGaps, setBinderGaps] = useState<number[]>(
     () => initialCollection?.binder_gaps ?? [],
   );
@@ -106,7 +197,7 @@ export function CollectionViewClient({
     if (!cardsLoading && initialCollection) {
       setCollection(initialCollection);
       setBinderGaps(initialCollection.binder_gaps ?? []);
-      setEntries(initialEntries);
+      setEntries(hydrateCollectionEntries(initialEntries));
     }
   }
   if (!collection && initialCollection) {
@@ -114,14 +205,23 @@ export function CollectionViewClient({
     setBinderGaps(initialCollection.binder_gaps ?? []);
   }
 
+  const appliedReloadSeqRef = useRef(0);
   useEffect(() => {
     if (reloadSeq === 0) return;
+    if (reloadSeq === appliedReloadSeqRef.current) return;
+    appliedReloadSeqRef.current = reloadSeq;
     setCollection(initialCollection);
     setBinderGaps(initialCollection?.binder_gaps ?? []);
-    setEntries(initialEntries);
+    setEntries(hydrateCollectionEntries(initialEntries));
   }, [reloadSeq, initialCollection, initialEntries]);
   const [filter, setFilter] = useState<FilterMode>("all");
   const [setFilterKey, setSetFilterKey] = useState<string | null>(null);
+  const [noPriceOnly, setNoPriceOnly] = useState(false);
+  const [priceSort, setPriceSort] = useState<PriceSortMode>("none");
+  /** null = FX not needed or failed; undefined = loading. */
+  const [usdToEurRate, setUsdToEurRate] = useState<number | null | undefined>(
+    undefined,
+  );
   const [viewMode, setViewMode] =
     useState<CollectionViewMode>(readStoredViewMode);
   const [search, setSearch] = useState(initialSearch);
@@ -131,26 +231,21 @@ export function CollectionViewClient({
   const [editEntry, setEditEntry] = useState<CollectionEntryWithCard | null>(
     null,
   );
-  const [settingsSaveError, setSettingsSaveError] = useState<string | null>(
-    null,
-  );
   const [jsonImportProgress, setJsonImportProgress] = useState<string | null>(
     null,
   );
-  const [jsonImportError, setJsonImportError] = useState<string | null>(null);
   const [jsonImportUnresolved, setJsonImportUnresolved] = useState<{
     imported: number;
     unresolved: JsonSetImportUnresolved[];
   } | null>(null);
-  const [cardImageUploadError, setCardImageUploadError] = useState<
-    string | null
-  >(null);
   const jsonImportOptimisticKeysRef = useRef<string[]>([]);
+  const tcgOsImportOptimisticKeysRef = useRef<string[]>([]);
   const scrollYToRestoreRef = useRef<number | null>(null);
   const orderedEntries = useMemo(
     () => [...entries].sort((a, b) => a.position - b.position),
     [entries],
   );
+
   const setFilterOptions = useMemo(
     () => listCollectionSetFilterOptions(orderedEntries),
     [orderedEntries],
@@ -159,12 +254,35 @@ export function CollectionViewClient({
     () => listCollectionSetNamesFromEntries(orderedEntries),
     [orderedEntries],
   );
+  const unpricedCardIds = useMemo(() => {
+    const pricedByCardId = new Map<string, boolean>();
+    for (const e of orderedEntries) {
+      if (e.id.startsWith("optimistic-") || isOptimisticCardId(e.card.id)) {
+        continue;
+      }
+      const hasPrice =
+        (pricedByCardId.get(e.card_id) ?? false) || cardHasDisplayPrice(e.card);
+      pricedByCardId.set(e.card_id, hasPrice);
+    }
+    const ids = new Set<string>();
+    for (const [cardId, priced] of pricedByCardId) {
+      if (!priced) ids.add(cardId);
+    }
+    return ids;
+  }, [orderedEntries]);
+  const hasCardsWithoutPrice = unpricedCardIds.size > 0;
   const binderEntries = useMemo(() => {
-    if (!setFilterKey) return orderedEntries;
-    return orderedEntries.filter(
-      (e) => collectionEntrySetFilterKey(e) === setFilterKey,
-    );
-  }, [orderedEntries, setFilterKey]);
+    let list = orderedEntries;
+    if (setFilterKey) {
+      list = list.filter(
+        (e) => collectionEntrySetFilterKey(e) === setFilterKey,
+      );
+    }
+    if (noPriceOnly) {
+      list = list.filter((e) => unpricedCardIds.has(e.card_id));
+    }
+    return sortEntriesByDisplayPrice(list, priceSort);
+  }, [orderedEntries, setFilterKey, noPriceOnly, unpricedCardIds, priceSort]);
 
   const baseFiltered = useMemo(() => {
     let list = orderedEntries;
@@ -175,20 +293,30 @@ export function CollectionViewClient({
         (e) => collectionEntrySetFilterKey(e) === setFilterKey,
       );
     }
+    if (noPriceOnly) {
+      list = list.filter((e) => unpricedCardIds.has(e.card_id));
+    }
     return list;
-  }, [orderedEntries, filter, setFilterKey]);
+  }, [orderedEntries, filter, setFilterKey, noPriceOnly, unpricedCardIds]);
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return baseFiltered;
-    return baseFiltered.filter((e) => matchesCollectionEntrySearch(e, search));
-  }, [baseFiltered, search]);
+    let list = baseFiltered;
+    if (search.trim()) {
+      list = list.filter((e) => matchesCollectionEntrySearch(e, search));
+    }
+    return sortEntriesByDisplayPrice(list, priceSort);
+  }, [baseFiltered, search, priceSort]);
 
-  const viewFilterActive = !search.trim() && !setFilterKey;
+  const viewFilterActive = !search.trim() && !setFilterKey && !noPriceOnly;
   const sortable =
-    viewMode === "grid" && filter === "all" && viewFilterActive;
+    viewMode === "grid" &&
+    filter === "all" &&
+    viewFilterActive &&
+    priceSort === "none";
 
   function setViewModeAndPersist(mode: CollectionViewMode) {
     scrollYToRestoreRef.current = window.scrollY;
+    setNoPriceOnly(false);
     if (mode === "binder" && filter !== "all") {
       setFilter("all");
     }
@@ -202,12 +330,24 @@ export function CollectionViewClient({
 
   function selectFilter(next: FilterMode) {
     scrollYToRestoreRef.current = window.scrollY;
+    setNoPriceOnly(false);
     setFilter(next);
   }
 
   function selectSetFilter(key: string | null) {
     scrollYToRestoreRef.current = window.scrollY;
+    setNoPriceOnly(false);
     setSetFilterKey(key);
+  }
+
+  function toggleNoPriceOnly() {
+    scrollYToRestoreRef.current = window.scrollY;
+    setNoPriceOnly((v) => !v);
+  }
+
+  function cyclePriceSort() {
+    scrollYToRestoreRef.current = window.scrollY;
+    setPriceSort((mode) => nextPriceSortMode(mode));
   }
 
   useEffect(() => {
@@ -230,7 +370,13 @@ export function CollectionViewClient({
     };
     applyRestore();
     requestAnimationFrame(applyRestore);
-  }, [filter, setFilterKey, viewMode, filtered.length]);
+  }, [filter, setFilterKey, noPriceOnly, priceSort, viewMode, filtered.length]);
+
+  useEffect(() => {
+    if (!hasCardsWithoutPrice && noPriceOnly) {
+      setNoPriceOnly(false);
+    }
+  }, [hasCardsWithoutPrice, noPriceOnly]);
 
   function applyCardDisplayUpdate(
     cardId: string,
@@ -247,6 +393,7 @@ export function CollectionViewClient({
     viewMode === "binder" &&
     filter === "all" &&
     viewFilterActive &&
+    priceSort === "none" &&
     !!collection;
 
   function changeBinderGaps(nextGaps: number[]) {
@@ -261,9 +408,10 @@ export function CollectionViewClient({
       .then(() => {
         onBinderGapsSaved?.(nextGaps);
       })
-      .catch(() => {
+      .catch((err) => {
         setBinderGaps(prevGaps);
         setCollection((c) => (c ? { ...c, binder_gaps: prevGaps } : c));
+        toast.error(getErrorMessage(err, "Could not save binder gaps"));
       });
   }
 
@@ -283,9 +431,10 @@ export function CollectionViewClient({
       .filter((e) => prev.find((p) => p.id === e.id)?.position !== e.position)
       .map((e) => ({ id: e.id, position: e.position }));
 
-    void reorderCollectionEntries(updates).catch(() => {
+    void reorderCollectionEntries(updates).catch((err) => {
       setEntries(prev);
       void onReload();
+      toast.error(getErrorMessage(err, "Could not reorder cards"));
     });
   }
 
@@ -305,6 +454,92 @@ export function CollectionViewClient({
   const total = headerCollection?.total_entries ?? 0;
   const pct = collectionOwnedPercentDisplay(owned, total);
   const pctFill = collectionOwnedPercentFill(owned, total);
+
+  const collectionId = headerCollection?.collection_id;
+
+  const collectionPriceLine = useMemo(
+    () => buildCollectionPriceTotalsLine(orderedEntries, usdToEurRate),
+    [orderedEntries, usdToEurRate],
+  );
+  const reserveCollectionPriceLine =
+    !!headerCollection &&
+    ((headerCollection.total_entries ?? 0) > 0 ||
+      orderedEntries.length > 0);
+
+  useEffect(() => {
+    const currency = collectionDisplayCurrency(orderedEntries);
+    if (!collectionNeedsFxConversion(orderedEntries, currency)) {
+      setUsdToEurRate(null);
+      return;
+    }
+    const cached = getCachedUsdToEur();
+    if (cached != null) {
+      setUsdToEurRate(cached);
+      return;
+    }
+    let cancelled = false;
+    setUsdToEurRate(undefined);
+    const loadRate = () => {
+      void fetchUsdToEurRate().then((rate) => {
+        if (!cancelled) setUsdToEurRate(rate);
+      });
+    };
+    loadRate();
+    const retryTimer = window.setInterval(() => {
+      if (cancelled || getCachedUsdToEur() != null) return;
+      loadRate();
+    }, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(retryTimer);
+    };
+  }, [orderedEntries]);
+
+  useEffect(() => {
+    if (!collectionId || entries.length === 0) return;
+    if (collectionId.startsWith("demo-")) return;
+    const persisted = entries.filter(
+      (e) =>
+        !e.id.startsWith("optimistic-") && !e.card.id.startsWith("optimistic-"),
+    );
+    if (persisted.length === 0) return;
+    enqueueEntriesForPricing(persisted, collectionId);
+  }, [collectionId, entries]);
+
+  useEffect(() => {
+    if (!collectionId || collectionId.startsWith("demo-")) return;
+    const bump = () => setPriceProgressTick((n) => n + 1);
+    const unsubProg = subscribeCollectionPriceProgress(collectionId, bump);
+    const unsubCard = subscribeCardPriceUpdates((cardId, prices, external_id) => {
+      setEntries((prev) =>
+        applyCardPriceUpdate(prev, cardId, prices, external_id),
+      );
+      queryClient.setQueriesData<CollectionEntryWithCard[]>(
+        { queryKey: ["collection-entries", collectionId] },
+        (old) =>
+          old
+            ? applyCardPriceUpdate(old, cardId, prices, external_id)
+            : old,
+      );
+    });
+    return () => {
+      unsubProg();
+      unsubCard();
+    };
+  }, [collectionId, queryClient]);
+
+  const priceProgress =
+    collectionId && !collectionId.startsWith("demo-")
+      ? getCollectionPriceProgress(collectionId)
+      : null;
+  void priceProgressTick;
+  const pricesLoading =
+    !!priceProgress && priceProgress.done < priceProgress.total;
+
+  function handleRefetchPrices() {
+    if (!collectionId || collectionId.startsWith("demo-")) return;
+    refetchCollectionPrices(entries, collectionId);
+  }
 
   function applyOwnedToEntries(
     cardId: string,
@@ -368,6 +603,10 @@ export function CollectionViewClient({
           id: tempKey,
           source_id: "tcgdex",
           external_id: row.externalId,
+          tcgdex_id: row.externalId,
+          cardmarket_eur: null,
+          tcgplayer_usd: null,
+          prices_fetched_at: null,
           set_id: null,
           name: row.name,
           language: "en",
@@ -427,6 +666,10 @@ export function CollectionViewClient({
           id: preview.tempKey,
           source_id: "manual",
           external_id: null,
+          tcgdex_id: null,
+          cardmarket_eur: null,
+          tcgplayer_usd: null,
+          prices_fetched_at: null,
           set_id: null,
           name: preview.name,
           language: DEFAULT_CARD_LANGUAGE,
@@ -462,6 +705,88 @@ export function CollectionViewClient({
 
   function revertOptimisticJsonImport(tempKey: string) {
     applyRemoveEntry(tempKey);
+  }
+
+  function tcgOsOptimisticEntryId(productId: string) {
+    return `optimistic-tcgos-${productId}`;
+  }
+
+  function applyOptimisticTcgOsSet(payload: TcgplayerSetPayload) {
+    if (!collection) return;
+    const collectionId = collection.collection_id;
+    setEntries((prev) => {
+      const existingExt = new Set(
+        prev.map((e) => e.card.external_id).filter((id): id is string => !!id),
+      );
+      const cardsToAdd = payload.cards.filter(
+        (c) => !existingExt.has(`tcgplayer-${c.productId}`),
+      );
+      if (cardsToAdd.length === 0) return prev;
+
+      let position = prev.length
+        ? Math.max(...prev.map((e) => e.position)) + 1
+        : 0;
+      const setRecord = {
+        id: `optimistic-tcgos-set-${payload.slug}`,
+        source_id: "manual" as const,
+        external_id: payload.slug,
+        name: payload.setName,
+        series: null,
+        language: "jp",
+        release_date: null,
+        image_path: null,
+      };
+
+      const added: CollectionEntryWithCard[] = cardsToAdd.map((card) => {
+        const tempKey = tcgOsOptimisticEntryId(card.productId);
+        tcgOsImportOptimisticKeysRef.current.push(tempKey);
+        const entry: CollectionEntryWithCard = {
+          id: tempKey,
+          collection_id: collectionId,
+          card_id: tempKey,
+          position: position++,
+          owned: false,
+          owned_language: null,
+          card: {
+            id: tempKey,
+            source_id: "manual",
+            external_id: `tcgplayer-${card.productId}`,
+            tcgdex_id: null,
+            cardmarket_eur: null,
+            tcgplayer_usd: null,
+            prices_fetched_at: null,
+            set_id: null,
+            name: card.name,
+            language: "jp",
+            image_path: null,
+            image_url: card.imageUrl,
+            attrs: {},
+            set: setRecord,
+          },
+        };
+        return entry;
+      });
+
+      const next = [...prev, ...added];
+      setCollection((c) => {
+        if (!c) return c;
+        const ownedCount = next.filter((e) => e.owned).length;
+        return {
+          ...c,
+          total_entries: next.length,
+          owned_entries: ownedCount,
+          owned_percent: next.length ? (100 * ownedCount) / next.length : 0,
+        };
+      });
+      return next;
+    });
+  }
+
+  function revertOptimisticTcgOsImport() {
+    for (const tempKey of tcgOsImportOptimisticKeysRef.current) {
+      applyRemoveEntry(tempKey);
+    }
+    tcgOsImportOptimisticKeysRef.current = [];
   }
 
   function commitOptimisticJsonImport(committed: JsonSetImportCardCommitted) {
@@ -513,7 +838,6 @@ export function CollectionViewClient({
   async function runJsonImport(groups: JsonSetImportGroup[]) {
     if (!collection || collection.collection_id.startsWith("demo-")) return;
     jsonImportOptimisticKeysRef.current = [];
-    setJsonImportError(null);
     setJsonImportUnresolved(null);
     setJsonImportProgress("Importing cards…");
     try {
@@ -542,7 +866,7 @@ export function CollectionViewClient({
         revertOptimisticJsonImport(tempKey);
       }
       jsonImportOptimisticKeysRef.current = [];
-      setJsonImportError(e instanceof Error ? e.message : "Import failed");
+      toast.error(getErrorMessage(e, "Import failed"));
       void onReload();
     } finally {
       setJsonImportProgress(null);
@@ -554,8 +878,9 @@ export function CollectionViewClient({
 
     if (!collection || collection.collection_id.startsWith("demo-")) return;
 
-    void removeEntryFromCollection(entry.id).catch(() => {
+    void removeEntryFromCollection(entry.id).catch((err) => {
       onReload();
+      toast.error(getErrorMessage(err, "Could not remove card"));
     });
   }
 
@@ -566,37 +891,47 @@ export function CollectionViewClient({
     const prevLanguage = entry.owned_language;
 
     applyOwnedToEntries(entry.card_id, nextOwned, nextOwned ? language : null);
+    onOwnershipChanged?.({
+      cardId: entry.card_id,
+      owned: nextOwned,
+      ownedLanguage: nextOwned ? language : null,
+    });
 
     if (!collection || collection.collection_id.startsWith("demo-")) return;
 
-    void setCardOwned(entry.card_id, nextOwned, language)
-      .then(() => {
-        onOwnershipChanged?.();
-      })
-      .catch(() => {
-        applyOwnedToEntries(entry.card_id, prevOwned, prevLanguage);
+    void setCardOwned(entry.card_id, nextOwned, language).catch((err) => {
+      applyOwnedToEntries(entry.card_id, prevOwned, prevLanguage);
+      onOwnershipChanged?.({
+        cardId: entry.card_id,
+        owned: prevOwned,
+        ownedLanguage: prevLanguage,
       });
+      toast.error(getErrorMessage(err, "Could not update owned status"));
+    });
   }
 
   async function runTcgplayerImport(setName: string) {
     if (!collection) return;
-    setJsonImportError(null);
+    tcgOsImportOptimisticKeysRef.current = [];
     setJsonImportProgress(`Fetching ${setName} from TCGPlayer…`);
     try {
-      const result = await importTcgplayerSet(
+      const payload = await fetchTcgOsSetPayload(setName);
+      applyOptimisticTcgOsSet(payload);
+      setJsonImportProgress(`Saving ${payload.setName}…`);
+      const result = await persistTcgOsSetToCollection(
         collection.collection_id,
-        setName,
+        payload,
       );
       setJsonImportProgress(
         result.added > 0
           ? `Added ${result.added} cards from ${result.setName}.`
           : `All ${result.total} cards from ${result.setName} were already in this collection.`,
       );
-      await onReload();
+      tcgOsImportOptimisticKeysRef.current = [];
+      void onReload();
     } catch (e) {
-      setJsonImportError(
-        e instanceof Error ? e.message : "TCGPlayer import failed",
-      );
+      revertOptimisticTcgOsImport();
+      toast.error(getErrorMessage(e, "TCGPlayer import failed"));
     } finally {
       window.setTimeout(() => setJsonImportProgress(null), 2500);
     }
@@ -620,13 +955,26 @@ export function CollectionViewClient({
               </p>
             </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-6">
-              <p className="min-w-0 flex-1 whitespace-pre-line text-muted">
-                {headerCollection.description
-                  ? clampCollectionDescription(
-                      headerCollection.description.trim(),
-                    )
-                  : "\u00A0"}
-              </p>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="whitespace-pre-line text-muted">
+                  {headerCollection.description
+                    ? clampCollectionDescription(
+                        headerCollection.description.trim(),
+                      )
+                    : "\u00A0"}
+                </p>
+                {reserveCollectionPriceLine ? (
+                  <p
+                    className={`mt-2 text-sm tabular-nums ${
+                      collectionPriceLine ? "text-muted" : "text-transparent"
+                    }`}
+                    aria-hidden={collectionPriceLine ? undefined : true}
+                  >
+                    {collectionPriceLine?.text ??
+                      "Price €0 / €0"}
+                  </p>
+                ) : null}
+              </div>
               <div className="w-full shrink-0 sm:max-w-md">
                 <ProgressBar percent={pctFill} />
               </div>
@@ -699,7 +1047,74 @@ export function CollectionViewClient({
             onChange={selectSetFilter}
           />
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-grid rounded-lg border border-border [&>button+button]:border-l [&>button+button]:border-border"
+            style={{
+              gridTemplateColumns: hasCardsWithoutPrice
+                ? `auto ${PRICE_TOOL_ICON_COL} ${PRICE_TOOL_ICON_COL}`
+                : `${PRICE_TOOL_ICON_COL} ${PRICE_TOOL_ICON_COL}`,
+            }}
+            role="group"
+            aria-label="Price tools"
+          >
+            {hasCardsWithoutPrice ? (
+              <button
+                type="button"
+                className={`${priceToolbarSegmentClass(noPriceOnly, true)} normal-case`}
+                disabled={showEntriesLoading}
+                aria-pressed={noPriceOnly}
+                aria-label="Show only cards without a price"
+                title="Show only cards without a price"
+                onClick={toggleNoPriceOnly}
+              >
+                No price
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={priceToolbarSegmentClass(priceSort !== "none")}
+              disabled={showEntriesLoading}
+              aria-label={priceSortLabel(priceSort)}
+              title={priceSortLabel(priceSort)}
+              onClick={cyclePriceSort}
+            >
+              <PriceSortIcon mode={priceSort} className="h-5 w-5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              className={priceToolbarSegmentClass(false)}
+              disabled={
+                showEntriesLoading ||
+                pricesLoading ||
+                !collectionId ||
+                collectionId.startsWith("demo-")
+              }
+              aria-label={
+                pricesLoading && priceProgress
+                  ? `Loading prices ${priceProgress.percent}%`
+                  : "Refetch card prices"
+              }
+              title={
+                pricesLoading && priceProgress
+                  ? `Loading prices ${priceProgress.percent}%`
+                  : "Refetch prices for all cards in this collection"
+              }
+              onClick={handleRefetchPrices}
+            >
+              {pricesLoading && priceProgress ? (
+                <span className="text-sm tabular-nums">
+                  {priceProgress.percent}%
+                </span>
+              ) : (
+                <RefreshCw
+                  className="h-4 w-4 shrink-0"
+                  strokeWidth={2}
+                  aria-hidden
+                />
+              )}
+            </button>
+          </div>
           <button
             type="button"
             className="btn-ghost disabled:cursor-not-allowed disabled:opacity-50"
@@ -734,11 +1149,14 @@ export function CollectionViewClient({
             placeholder="Search name or set"
             value={search}
             disabled={showEntriesLoading}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setNoPriceOnly(false);
+              setSearch(e.target.value);
+            }}
             onKeyDown={(e) => e.key === "Enter" && onReload()}
           />
         </div>
-        {(search.trim() || setFilterKey) && !showEntriesLoading ? (
+        {(search.trim() || setFilterKey || noPriceOnly) && !showEntriesLoading ? (
           <p className="text-sm text-muted tabular-nums">
             {filtered.length} {filtered.length === 1 ? "result" : "results"}
           </p>
@@ -753,7 +1171,7 @@ export function CollectionViewClient({
         ) : collection ? (
           viewMode === "binder" ? (
             <BinderView
-              key={`binder-${collection.collection_id}-${setFilterKey ?? ""}-${collection.binder_starts_even ? "even" : "odd"}`}
+              key={`binder-${collection.collection_id}-${setFilterKey ?? ""}-${noPriceOnly ? "noprice" : ""}-${priceSort}-${collection.binder_starts_even ? "even" : "odd"}`}
               entries={binderEntries}
               highlightQuery={search}
               gaps={binderGapsEditable ? binderGaps : []}
@@ -762,6 +1180,7 @@ export function CollectionViewClient({
               }
               onToggleOwned={toggleOwned}
               startsEven={collection.binder_starts_even ?? false}
+              preserveEntryOrder={priceSort !== "none"}
             />
           ) : (
             <CardGrid
@@ -789,7 +1208,7 @@ export function CollectionViewClient({
             applyCardDisplayUpdate(editEntry.card_id, card);
             setEditEntry(null);
           }}
-          onImageUploadFailed={(message) => setCardImageUploadError(message)}
+          onImageUploadFailed={(message) => toast.error(message)}
         />
       )}
       {jsonImportProgress && (
@@ -829,31 +1248,12 @@ export function CollectionViewClient({
           onClose={() => setShowSettings(false)}
           onUpdated={setCollection}
           onSaved={() => onCollectionUpdated?.()}
-          onSaveFailed={(previous, message) => {
+          onSaveFailed={(previous) => {
             setCollection(previous);
-            setSettingsSaveError(message);
           }}
           onDeleted={onCollectionDeleted}
         />
       )}
-      <AlertDialog
-        open={settingsSaveError != null}
-        title="Could not save settings"
-        description={settingsSaveError ?? ""}
-        onClose={() => setSettingsSaveError(null)}
-      />
-      <AlertDialog
-        open={cardImageUploadError != null}
-        title="Photo upload failed"
-        description={cardImageUploadError ?? ""}
-        onClose={() => setCardImageUploadError(null)}
-      />
-      <AlertDialog
-        open={jsonImportError != null}
-        title="Import failed"
-        description={jsonImportError ?? ""}
-        onClose={() => setJsonImportError(null)}
-      />
       <AlertDialog
         open={jsonImportUnresolved != null}
         title="Import finished with warnings"

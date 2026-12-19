@@ -56,6 +56,7 @@ export async function upsertCardFromSearch(
   const row: Record<string, unknown> = {
     source_id: sourceId,
     external_id: result.externalId,
+    tcgdex_id: result.externalId,
     set_id: setId,
     name: result.name,
     language: result.language,

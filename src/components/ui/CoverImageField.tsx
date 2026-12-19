@@ -12,6 +12,8 @@ export function CoverImageField({
   fallbackPreviewUrl,
   /** Fill behind a transparent preview (collection covers). */
   previewBackground,
+  previewImageClassName = "h-full w-full object-cover",
+  previewContentInsetClassName = "",
   file,
   onFileChange,
   disabled = false,
@@ -26,6 +28,9 @@ export function CoverImageField({
   /** Shown when no new file is picked (e.g. card image URL or cached path). */
   fallbackPreviewUrl?: string | null;
   previewBackground?: string;
+  previewImageClassName?: string;
+  /** Padding inside the preview frame (e.g. card photos). */
+  previewContentInsetClassName?: string;
   file?: File | null;
   onFileChange: (file: File | null) => void;
   disabled?: boolean;
@@ -68,7 +73,11 @@ export function CoverImageField({
         }
       >
         {previewUrl ? (
-          <img src={previewUrl} alt="" className="h-full w-full object-cover" />
+          <div
+            className={`flex h-full w-full items-center justify-center ${previewContentInsetClassName}`}
+          >
+            <img src={previewUrl} alt="" className={previewImageClassName} draggable={false} />
+          </div>
         ) : (
           <span className={`text-muted ${emptyTextClassName}`}>{emptyText}</span>
         )}

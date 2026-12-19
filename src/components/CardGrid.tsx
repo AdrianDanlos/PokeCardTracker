@@ -19,6 +19,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useState, type CSSProperties } from "react";
 import { CardImage } from "@/components/CardImage";
+import { CardPriceLine } from "@/components/CardPriceLine";
 import { DragGripIcon } from "@/components/ui/DragGripIcon";
 import { PencilIcon } from "@/components/ui/PencilIcon";
 import type { CollectionEntryWithCard } from "@/lib/types";
@@ -139,6 +140,7 @@ function CardTileBody({
           <p className="line-clamp-2 text-xs leading-tight text-muted">
             {entry.card.set?.name?.trim() || "—"}
           </p>
+          <CardPriceLine card={entry.card} className="text-[11px] leading-tight" />
         </div>
       </button>
       {onEditEntry && !entry.id.startsWith("optimistic-") ? (

@@ -32,6 +32,7 @@ Open [http://localhost:5173](http://localhost:5173). By default, local dev uses 
 - `npm run build` / `npm run preview`
 - `npm run typecheck`
 - `npm run lint`
+- `npm test` — Vitest unit tests (`npm run test:watch` for watch mode)
 
 ## Docs
 

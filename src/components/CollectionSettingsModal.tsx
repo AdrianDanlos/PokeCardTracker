@@ -8,7 +8,9 @@ import { createClient } from "@/lib/supabase/client";
 import type { CollectionEntryWithCard, CollectionProgressSummary } from "@/lib/types";
 import { useDismissableBackdrop } from "@/lib/useDismissableBackdrop";
 import { useNavigate } from "react-router-dom";
+import { getErrorMessage } from "@/lib/error-message";
 import { useState } from "react";
+import { toast } from "sonner";
 
 export function CollectionSettingsModal({
   collection,
@@ -35,7 +37,6 @@ export function CollectionSettingsModal({
   );
   const [coverUploading, setCoverUploading] = useState(false);
   const [pendingCover, setPendingCover] = useState<File | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
@@ -82,6 +83,7 @@ export function CollectionSettingsModal({
       .single()
       .then(({ data, error }) => {
         if (error) {
+          toast.error(getErrorMessage(error, "Could not save settings"));
           onSaveFailed?.(previous, error.message);
           return;
         }
@@ -101,32 +103,43 @@ export function CollectionSettingsModal({
     if (!file || collection.collection_id.startsWith("demo-")) return;
     setCoverUploading(true);
     setPendingCover(file);
-    const supabase = createClient();
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
+    try {
+      const supabase = createClient();
+      const { data: userData } = await supabase.auth.getUser();
+      if (!userData.user) {
+        toast.error("Sign in to upload a cover image");
+        return;
+      }
+      const path = `${userData.user.id}/${collection.collection_id}-${file.name}`;
+      const buf = await file.arrayBuffer();
+      const { error: uploadError } = await supabase.storage
+        .from("collection-covers")
+        .upload(path, buf, { upsert: true });
+      if (uploadError) {
+        toast.error(getErrorMessage(uploadError, "Cover upload failed"));
+        return;
+      }
+      const { data, error: updateError } = await supabase
+        .from("collections")
+        .update({ cover_image_path: path })
+        .eq("id", collection.collection_id)
+        .select("*")
+        .single();
+      if (updateError) {
+        toast.error(getErrorMessage(updateError, "Could not save cover image"));
+        return;
+      }
+      if (data) {
+        onUpdated({ ...collection, cover_image_path: data.cover_image_path });
+        onSaved?.();
+      }
+    } finally {
       setCoverUploading(false);
       setPendingCover(null);
-      return;
-    }
-    const path = `${userData.user.id}/${collection.collection_id}-${file.name}`;
-    const buf = await file.arrayBuffer();
-    await supabase.storage.from("collection-covers").upload(path, buf, { upsert: true });
-    const { data } = await supabase
-      .from("collections")
-      .update({ cover_image_path: path })
-      .eq("id", collection.collection_id)
-      .select("*")
-      .single();
-    setCoverUploading(false);
-    setPendingCover(null);
-    if (data) {
-      onUpdated({ ...collection, cover_image_path: data.cover_image_path });
-      onSaved?.();
     }
   }
 
   async function deleteCollection() {
-    setDeleteError(null);
     setDeleting(true);
     try {
       await deleteCollectionById(collection.collection_id);
@@ -134,7 +147,7 @@ export function CollectionSettingsModal({
       onDeleted?.();
       navigate("/");
     } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : "Could not delete collection");
+      toast.error(getErrorMessage(e, "Could not delete collection"));
     } finally {
       setDeleting(false);
     }
@@ -221,7 +234,6 @@ export function CollectionSettingsModal({
           Collection starts on even page
         </label>
 
-        {deleteError && <p className="text-sm text-red-400">{deleteError}</p>}
 
         <div className="flex flex-wrap justify-between gap-2">
           <button

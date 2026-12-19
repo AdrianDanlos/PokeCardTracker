@@ -1,7 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DashboardClient } from "@/components/DashboardClient";
 import { useAuth } from "@/lib/auth/AuthProvider";
-import { listCollections } from "@/lib/data/collections";
+import {
+  listAllUserCollectionPriceEntries,
+  listCollections,
+} from "@/lib/data/collections";
 import type { CollectionProgressSummary } from "@/lib/types";
 
 export function DashboardPage() {
@@ -19,6 +22,14 @@ export function DashboardPage() {
 
   const collectionsPending = isLoading && data === undefined;
 
+  const priceEntriesQuery = useQuery({
+    queryKey: ["dashboard-price-entries", user?.id],
+    queryFn: () => listAllUserCollectionPriceEntries(user!.id),
+    enabled: !!user,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
   function onCollectionCreated(col: CollectionProgressSummary) {
     queryClient.setQueryData<CollectionProgressSummary[]>(queryKey, (prev) => {
       if (!prev) return [col];
@@ -26,6 +37,9 @@ export function DashboardPage() {
       return [...prev, col];
     });
     void refetch();
+    void queryClient.invalidateQueries({
+      queryKey: ["dashboard-price-entries", user?.id],
+    });
   }
 
   function onCollectionDeleted(collectionId: string) {
@@ -33,6 +47,9 @@ export function DashboardPage() {
       prev ? prev.filter((c) => c.collection_id !== collectionId) : prev,
     );
     void refetch();
+    void queryClient.invalidateQueries({
+      queryKey: ["dashboard-price-entries", user?.id],
+    });
   }
 
   function onCollectionsReordered(cols: CollectionProgressSummary[]) {
@@ -42,6 +59,10 @@ export function DashboardPage() {
   return (
     <DashboardClient
       initialCollections={data ?? []}
+      priceEntries={priceEntriesQuery.data ?? []}
+      priceEntriesLoading={
+        priceEntriesQuery.isPending && priceEntriesQuery.data === undefined
+      }
       collectionsPending={collectionsPending}
       loadError={error ? (error as Error).message : null}
       onCollectionCreated={onCollectionCreated}

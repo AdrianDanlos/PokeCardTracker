@@ -1,15 +1,25 @@
 import { upsertSetFromSearch } from "@/lib/adapters/cache";
+import { enqueueCardIdsForPricing } from "@/lib/api/card-price-jobs";
 import { createClient } from "@/lib/supabase/client";
+import {
+  enrichTcgOsSetPayload,
+  parseLocalIdFromTcgOsCardName,
+  resolveTcgdexIdsForTcgOsCards,
+} from "@/lib/tcgdex-ja-resolve";
+import type { TcgOsParsedSet } from "@/lib/tcgos-html-parse";
 
 export type TcgplayerSetCard = {
   productId: string;
   name: string;
   imageUrl: string;
+  localId: string | null;
 };
 
 export type TcgplayerSetPayload = {
   setName: string;
   slug: string;
+  setCode: string | null;
+  officialCount: number | null;
   cards: TcgplayerSetCard[];
 };
 
@@ -60,7 +70,50 @@ function externalId(productId: string) {
   return `tcgplayer-${productId}`;
 }
 
-async function fetchTcgplayerSet(setName: string): Promise<TcgplayerSetPayload> {
+/** Only trust collector numbers from the edge/HTML parser — not names like `Foo - 12/128` (often wrong vs TCGdex). */
+function edgeProvidesCollectorNumbers(cards: { localId: string | null }[]): boolean {
+  const withLocalId = cards.filter((c) => c.localId).length;
+  return withLocalId >= cards.length * 0.5;
+}
+
+async function fetchTcgOsHtmlParsed(slug: string): Promise<TcgOsParsedSet | null> {
+  try {
+    const res = await fetch(`/api/tcgos-set-parse?slug=${encodeURIComponent(slug)}`);
+    if (!res.ok) return null;
+    return (await res.json()) as TcgOsParsedSet;
+  } catch {
+    return null;
+  }
+}
+
+async function augmentWithHtmlCollectorNumbers(
+  payload: TcgplayerSetPayload,
+): Promise<TcgplayerSetPayload> {
+  if (edgeProvidesCollectorNumbers(payload.cards)) return payload;
+
+  const parsed = await fetchTcgOsHtmlParsed(payload.slug);
+  if (!parsed?.cards.length) return payload;
+
+  const localByProduct = new Map(parsed.cards.map((c) => [c.productId, c.localId]));
+  return enrichTcgOsSetPayload({
+    setName: payload.setName,
+    slug: payload.slug,
+    setCode: payload.setCode ?? parsed.setCode,
+    officialCount: payload.officialCount ?? parsed.officialCount,
+    cards: payload.cards.map((card) => ({
+      productId: card.productId,
+      name: card.name,
+      imageUrl: card.imageUrl,
+      localId:
+        card.localId ??
+        localByProduct.get(card.productId) ??
+        parseLocalIdFromTcgOsCardName(card.name),
+    })),
+  });
+}
+
+/** Load set card list from The TCG OS (edge + optional HTML collector numbers). */
+export async function fetchTcgOsSetPayload(setName: string): Promise<TcgplayerSetPayload> {
   const supabase = createClient();
   const { data, error } = await supabase.functions.invoke("tcgos-set", {
     body: { setName },
@@ -80,12 +133,114 @@ async function fetchTcgplayerSet(setName: string): Promise<TcgplayerSetPayload> 
     throw new Error(error.message);
   }
   if (!payload?.cards?.length) throw new Error("No cards returned for this set");
-  return payload;
+  const enriched = enrichTcgOsSetPayload({
+    setCode: payload.setCode ?? null,
+    officialCount: payload.officialCount ?? null,
+    setName: payload.setName,
+    slug: payload.slug,
+    cards: payload.cards.map((card) => ({
+      productId: card.productId,
+      name: card.name,
+      imageUrl: card.imageUrl,
+      localId: card.localId ?? null,
+    })),
+  });
+  const withNumbers = await augmentWithHtmlCollectorNumbers(enriched);
+  return {
+    setName: payload.setName,
+    slug: payload.slug,
+    setCode: withNumbers.setCode,
+    officialCount: withNumbers.officialCount,
+    cards: payload.cards.map((card, i) => ({
+      productId: card.productId,
+      name: card.name,
+      imageUrl: card.imageUrl,
+      localId: withNumbers.cards[i]?.localId ?? null,
+    })),
+  };
 }
 
-/** Fetch a Japanese set from The TCG OS and add its cards to a collection. */
-export async function importTcgplayerSet(collectionId: string, setName: string) {
-  const payload = await fetchTcgplayerSet(setName);
+/** Match stored tcgplayer rows to JA tcgdx ids by re-fetching the TCG OS set list (collector numbers live on those names). */
+export async function resolveStoredTcgOsCardTcgdexIds(
+  setName: string,
+  rows: { cardId: string; productId: string }[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (rows.length === 0) return out;
+
+  let payload: TcgplayerSetPayload;
+  try {
+    payload = await fetchTcgOsSetPayload(setName);
+  } catch {
+    return out;
+  }
+
+  const localByProduct = new Map<string, string | null>();
+  for (const card of payload.cards) {
+    localByProduct.set(
+      card.productId,
+      card.localId ?? parseLocalIdFromTcgOsCardName(card.name),
+    );
+  }
+
+  const toResolve: { productId: string; localId: string }[] = [];
+  const cardIdByProduct = new Map<string, string>();
+  for (const row of rows) {
+    const localId = localByProduct.get(row.productId);
+    if (!localId) continue;
+    toResolve.push({ productId: row.productId, localId });
+    cardIdByProduct.set(row.productId, row.cardId);
+  }
+
+  const resolved = await resolveTcgdexIdsForTcgOsCards(
+    {
+      setCode: payload.setCode,
+      officialCount: payload.officialCount,
+      slug: payload.slug,
+    },
+    toResolve,
+  );
+
+  for (const [productId, tcgdexId] of resolved) {
+    const cardId = cardIdByProduct.get(productId);
+    if (cardId) out.set(cardId, tcgdexId);
+  }
+  return out;
+}
+
+function scheduleTcgdexIdBackfill(payload: TcgplayerSetPayload) {
+  void (async () => {
+    const tcgdexByProduct = await resolveTcgdexIdsForTcgOsCards(
+      {
+        setCode: payload.setCode,
+        officialCount: payload.officialCount,
+        slug: payload.slug,
+      },
+      payload.cards.map((card) => ({
+        productId: card.productId,
+        localId: card.localId,
+      })),
+    );
+    if (tcgdexByProduct.size === 0) return;
+
+    const supabase = createClient();
+    await Promise.all(
+      [...tcgdexByProduct.entries()].map(([productId, tcgdexId]) =>
+        supabase
+          .from("cards")
+          .update({ tcgdex_id: tcgdexId })
+          .eq("source_id", "manual")
+          .eq("external_id", externalId(productId)),
+      ),
+    );
+  })();
+}
+
+/** Save a fetched TCG OS set into a collection (no Cardmarket/TCGdex wait on the critical path). */
+export async function persistTcgOsSetToCollection(
+  collectionId: string,
+  payload: TcgplayerSetPayload,
+) {
   const supabase = createClient();
   const { data: userData } = await supabase.auth.getUser();
   if (!userData.user) throw new Error("Unauthorized");
@@ -102,6 +257,7 @@ export async function importTcgplayerSet(collectionId: string, setName: string) 
     payload.cards.map((card) => ({
       source_id: "manual",
       external_id: externalId(card.productId),
+      tcgdex_id: null,
       set_id: setId,
       name: card.name,
       language: "jp",
@@ -161,9 +317,21 @@ export async function importTcgplayerSet(collectionId: string, setName: string) 
     if (entryErr) throw new Error(entryErr.message);
   }
 
+  if (missing.length > 0) {
+    void enqueueCardIdsForPricing(missing, collectionId);
+  }
+
+  scheduleTcgdexIdBackfill(payload);
+
   return {
     added: missing.length,
     setName: payload.setName,
     total: payload.cards.length,
   };
+}
+
+/** Fetch a Japanese set from The TCG OS and add its cards to a collection. */
+export async function importTcgplayerSet(collectionId: string, setName: string) {
+  const payload = await fetchTcgOsSetPayload(setName);
+  return persistTcgOsSetToCollection(collectionId, payload);
 }

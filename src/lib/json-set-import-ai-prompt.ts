@@ -42,6 +42,11 @@ List every card in the Japanese Pokémon TCG expansion or promotional collection
 - \`"id": null\` → the exact Japanese printing was never officially released in English.
 - Omit \`"id"\` entirely → it was printed in English but you could not confidently verify the exact TCGdex ID. The app will auto-match by name inside \`enSets\`.
 
+## JAPANESE PRICING ID (\`jaId\`)
+
+- \`"jaId": "<tcgdex id>"\` → copy from \`GET https://api.tcgdex.net/v2/ja/cards/{id}\` or the matching card in \`GET /v2/ja/sets/{setId}\` (Japanese locale ids, e.g. \`SV2a-201\`). Used for market pricing, not photos.
+- Omit \`jaId\` when you cannot verify the Japanese printing in the ja catalog.
+
 ## NAME RULES
 
 - Use the official English card name exactly as on the English printing / in the API.
@@ -75,9 +80,9 @@ Return ONLY valid JSON. No markdown fences, no comments, no explanation.
   "set": "<SET_NAME>",
   "enSets": ["gym1", "gym2", "basep"],
   "cards": [
-    { "name": "Misty's Psyduck", "id": "gym1-xx" },
+    { "name": "Misty's Psyduck", "id": "gym1-xx", "jaId": "gym1-xx" },
     { "name": "Japanese-only card", "id": null },
-    { "name": "Card printed in English but ID unverified" }
+    { "name": "Card printed in English but ID unverified", "jaId": "SV2a-006" }
   ]
 }
 

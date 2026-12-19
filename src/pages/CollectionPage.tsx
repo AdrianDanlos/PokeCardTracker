@@ -4,6 +4,7 @@ import { Link, useLocation, useParams, useSearchParams } from "react-router-dom"
 import { CollectionViewClient } from "@/components/CollectionViewClient";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import { getCollectionEntries, getCollectionSummary } from "@/lib/data/collections";
+import { patchOwnershipInQueryCache } from "@/lib/ownership-query-cache";
 import type { CollectionProgressSummary } from "@/lib/types";
 
 function headerStorageKey(collectionId: string) {
@@ -120,16 +121,20 @@ export function CollectionPage() {
           (old) => (old ? { ...old, binder_gaps: gaps } : old),
         );
       }}
-      onOwnershipChanged={() => {
-        void queryClient.invalidateQueries({
-          queryKey: ["collection-entries", id, user?.id],
+      onOwnershipChanged={(change) => {
+        patchOwnershipInQueryCache(queryClient, {
+          userId: user?.id,
+          collectionId: id,
+          cardId: change.cardId,
+          owned: change.owned,
+          ownedLanguage: change.ownedLanguage,
         });
-        void queryClient.invalidateQueries({
-          queryKey: ["collection-summary", id, user?.id],
-        });
-        void queryClient.invalidateQueries({
-          queryKey: ["collections", user?.id],
-        });
+        const summary = queryClient.getQueryData<CollectionProgressSummary>([
+          "collection-summary",
+          id,
+          user?.id,
+        ]);
+        if (summary) rememberSummary(summary);
       }}
     />
   );

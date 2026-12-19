@@ -1,6 +1,6 @@
 # Database schema
 
-Postgres on the hosted Supabase project **PokeCardTracker**. There is no `supabase/migrations` directory in the repo; the schema already lives on that project. `supabase/seed.sql` only inserts `card_sources` rows (`tcgdex`, `manual`).
+Postgres on the hosted Supabase project **PokeCardTracker**. Schema changes are tracked under `supabase/migrations/` and applied on the hosted project. `supabase/seed.sql` only inserts `card_sources` rows (`tcgdex`, `manual`).
 
 Catalog tables (`card_sources`, `sets`, `cards`) are shared: any signed-in user can read them, and insert/update policies on `sets` and `cards` are open. User-owned rows are scoped to `auth.uid()`: `collections`, `collection_entries`, `owned_copies`, and storage object paths.
 
@@ -40,6 +40,10 @@ Catalog or manual cards. Unique on `(source_id, external_id)`. Several manual ro
 |--------|--------|
 | `source_id` | `tcgdex` or `manual`. |
 | `external_id` | TCGdex id, `tcgplayer-{productId}`, or null. |
+| `tcgdex_id` | TCGdex card id for pricing (`GET /v2/{lang}/cards/{id}`). Japanese rows use `ja` ids (e.g. `SV2a-201`); English catalog rows match `external_id`. Null when not resolved. |
+| `cardmarket_eur` | Cardmarket low (EUR) from TCGdex; shown when present. |
+| `tcgplayer_usd` | TCGplayer USD: Heavily Played market when available, else Moderately Played market, else cheapest listing or details market. Shown when Cardmarket is missing. |
+| `prices_fetched_at` | Last price fetch attempt. Null = not fetched yet. |
 | `set_id` | Nullable FK to `sets`. |
 | `name`, `language` | App language code is `jp` or `en` (not TCGdex’s `ja`). |
 | `image_path` | Object key in `card-images`, when cached or uploaded. |
@@ -59,6 +63,16 @@ User lists: `user_id`, `name`, `description`, `cover_image_path`, `sort_order`, 
 ### `collection_entries`
 
 One card in one collection. Unique on `(collection_id, card_id)`. `position` is display order. The same card may appear in more than one collection.
+
+`collection_id` references `collections(id)` **ON DELETE CASCADE** (entries removed when the collection is deleted).
+
+### Delete / cleanup
+
+- **Delete collection** — removes the `collections` row (cascades `collection_entries`), deletes `cover_image_path` from `collection-covers`, then for each card that was in that collection calls `purge_orphan_card(card_id)`.
+- **Remove card from collection** — deletes the `collection_entries` row, then `purge_orphan_card(card_id)`.
+- **`purge_orphan_card(uuid)`** (RPC, `SECURITY DEFINER`) — if no `collection_entries` reference the card: deletes all `owned_copies` for that `card_id`, deletes the `cards` row, returns `image_path` so the client can remove the object from `card-images`. If any collection still contains the card, no-op (card and global ownership stay).
+
+TCGdex and manual cards are purged the same way once nothing references them.
 
 ### `owned_copies`
 

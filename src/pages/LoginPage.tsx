@@ -2,13 +2,14 @@ import { useState } from "react";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import { getAuthRedirectUrl } from "@/lib/auth/redirectUrl";
+import { getErrorMessage } from "@/lib/error-message";
 import { createClient } from "@/lib/supabase/client";
+import { toast } from "sonner";
 
 export function LoginPage() {
   const { user, loading } = useAuth();
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [lastRedirectTo, setLastRedirectTo] = useState<string | null>(null);
 
@@ -17,7 +18,6 @@ export function LoginPage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
-    setError(null);
     const supabase = createClient();
     const emailRedirectTo = getAuthRedirectUrl();
     setLastRedirectTo(emailRedirectTo);
@@ -27,7 +27,7 @@ export function LoginPage() {
     });
     setSubmitting(false);
     if (authError) {
-      setError(authError.message);
+      toast.error(getErrorMessage(authError, "Could not send magic link"));
       return;
     }
     setSent(true);
@@ -61,7 +61,6 @@ export function LoginPage() {
             onChange={(e) => setEmail(e.target.value)}
             required
           />
-          {error && <p className="text-sm text-red-400">{error}</p>}
           <button type="submit" className="btn-primary w-full" disabled={submitting}>
             {submitting ? "Sending…" : "Send magic link"}
           </button>

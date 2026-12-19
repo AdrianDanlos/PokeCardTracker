@@ -8,7 +8,7 @@ import {
 import type { JsonSetImportGroup } from "@/lib/json-set-import";
 import { buildJsonSetImportAiPrompt } from "@/lib/json-set-import-ai-prompt";
 import { parseJsonSetImport } from "@/lib/json-set-import";
-import { AlertDialog } from "@/components/ui/AlertDialog";
+import { getErrorMessage } from "@/lib/error-message";
 import { ManualCardFormFields } from "@/components/ManualCardFormFields";
 import {
   CatalogAutocomplete,
@@ -21,6 +21,7 @@ import {
   suggestJapaneseSets,
 } from "@/lib/api/tcgplayer-set";
 import { DEFAULT_CARD_LANGUAGE } from "@/lib/types";
+import { toast } from "sonner";
 
 export type CatalogSearchRow = {
   externalId: string;
@@ -71,7 +72,6 @@ export function AddCardsModal({
   const [manualSetName, setManualSetName] = useState("");
   const [manualImage, setManualImage] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [addErrorDialog, setAddErrorDialog] = useState<string | null>(null);
   const [cardSuggestLoading, setCardSuggestLoading] = useState(false);
   const [cardSuggestions, setCardSuggestions] = useState<
     CatalogAutocompleteOption[]
@@ -191,7 +191,7 @@ export function AddCardsModal({
         next.delete(row.externalId);
         return next;
       });
-      setAddErrorDialog(e instanceof Error ? e.message : "Could not add card");
+      toast.error(getErrorMessage(e, "Could not add card"));
     } finally {
       setAddingIds((prev) => {
         const next = new Set(prev);
@@ -204,7 +204,6 @@ export function AddCardsModal({
   async function createManual(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     setManualProgress("Creating card…");
     try {
       await createManualCard(
@@ -220,7 +219,7 @@ export function AddCardsModal({
       onAdded();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create card");
+      toast.error(getErrorMessage(err, "Could not create card"));
     } finally {
       setLoading(false);
       setManualProgress(null);
@@ -467,17 +466,11 @@ export function AddCardsModal({
             </form>
           )}
 
-          {error && tab !== "search" && (
+          {error && tab === "json" && (
             <p className="text-sm text-red-400">{error}</p>
           )}
         </div>
       </div>
-      <AlertDialog
-        open={addErrorDialog != null}
-        title="Could not add card"
-        description={addErrorDialog ?? ""}
-        onClose={() => setAddErrorDialog(null)}
-      />
     </div>
   );
 }
