@@ -6,6 +6,7 @@ import {
 } from "@/lib/api/card-price-fetch";
 import { applyDevCardPrices } from "@/lib/api/dev-card-prices";
 import { createClient } from "@/lib/supabase/client";
+import { selectInChunks } from "@/lib/supabase/query-chunks";
 import type { CollectionEntryWithCard } from "@/lib/types";
 
 /** UI placeholder rows before persist — not valid `cards.id` UUIDs. */
@@ -223,11 +224,15 @@ export async function enqueueCardIdsForPricing(
   if (unique.length === 0) return;
 
   const supabase = createClient();
-  const { data, error } = await supabase
-    .from("cards")
-    .select(CARD_PRICING_SELECT)
-    .in("id", unique);
-  if (error || !data?.length) return;
+  let data: unknown[] = [];
+  try {
+    data = await selectInChunks(unique, (chunk) =>
+      supabase.from("cards").select(CARD_PRICING_SELECT).in("id", chunk),
+    );
+  } catch {
+    return;
+  }
+  if (!data.length) return;
 
   type PricingRow = Parameters<typeof rowToCardForPricing>[0];
   enqueueCardsById(

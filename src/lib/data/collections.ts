@@ -2,7 +2,26 @@ import { coerceStoredPrice } from "@/lib/api/card-prices";
 import { applyDevCardPrices } from "@/lib/api/dev-card-prices";
 import { matchesCollectionEntrySearch } from "@/lib/collection-entry-search";
 import { createClient } from "@/lib/supabase/client";
+import { fetchAllPages } from "@/lib/supabase/query-chunks";
 import type { CollectionEntryWithCard, CollectionProgressSummary } from "@/lib/types";
+
+type OwnedCopyRow = {
+  card_id: string;
+  language?: string | null;
+};
+
+async function listOwnedCopiesForUser(userId: string) {
+  const supabase = createClient();
+  return fetchAllPages<OwnedCopyRow>(async (from, to) => {
+    const { data, error } = await supabase
+      .from("owned_copies")
+      .select("card_id, language")
+      .eq("user_id", userId)
+      .order("card_id", { ascending: true })
+      .range(from, to);
+    return { data: (data ?? []) as OwnedCopyRow[], error };
+  });
+}
 
 export async function listCollections(userId: string | undefined) {
   if (!userId) return [] as CollectionProgressSummary[];
@@ -19,10 +38,11 @@ export async function listCollections(userId: string | undefined) {
 export async function getCollectionEntries(collectionId: string, userId: string, search?: string) {
   const supabase = createClient();
 
-  let query = supabase
-    .from("collection_entries")
-    .select(
-      `
+  const entries = await fetchAllPages((from, to) =>
+    supabase
+      .from("collection_entries")
+      .select(
+        `
         id, collection_id, card_id, position,
         card:cards (
           id, source_id, external_id, tcgdex_id, cardmarket_eur, tcgplayer_usd, prices_fetched_at,
@@ -31,24 +51,18 @@ export async function getCollectionEntries(collectionId: string, userId: string,
           set:sets ( id, source_id, external_id, name, series, language, release_date, image_path )
         )
       `,
-    )
-    .eq("collection_id", collectionId)
-    .order("position", { ascending: true });
+      )
+      .eq("collection_id", collectionId)
+      .order("position", { ascending: true })
+      .range(from, to),
+  );
+  if (!entries.length) return [] as CollectionEntryWithCard[];
 
-  const { data: entries, error } = await query;
-  if (error) throw error;
-  if (!entries?.length) return [] as CollectionEntryWithCard[];
-
-  const cardIds = entries.map((e) => e.card_id);
-  const { data: owned } = await supabase
-    .from("owned_copies")
-    .select("card_id, language")
-    .eq("user_id", userId)
-    .in("card_id", cardIds);
+  const owned = await listOwnedCopiesForUser(userId);
 
   const ownedByCard = new Map<string, { language: string | null }>();
-  for (const row of owned ?? []) {
-    ownedByCard.set(row.card_id, { language: row.language as string | null });
+  for (const row of owned) {
+    ownedByCard.set(row.card_id, { language: row.language ?? null });
   }
 
   const mapped = entries.map((entry) => {
@@ -87,29 +101,25 @@ export async function listAllUserCollectionPriceEntries(userId: string) {
     return [] as { owned: boolean; card: { cardmarket_eur: number | null; tcgplayer_usd: number | null } }[];
   }
 
-  const { data: entries, error: entError } = await supabase
-    .from("collection_entries")
-    .select(
-      `
+  const entries = await fetchAllPages((from, to) =>
+    supabase
+      .from("collection_entries")
+      .select(
+        `
         card_id,
         card:cards ( cardmarket_eur, tcgplayer_usd )
       `,
-    )
-    .in("collection_id", collectionIds);
-  if (entError) throw entError;
-  if (!entries?.length) {
+      )
+      .in("collection_id", collectionIds)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  if (!entries.length) {
     return [] as { owned: boolean; card: { cardmarket_eur: number | null; tcgplayer_usd: number | null } }[];
   }
 
-  const cardIds = [...new Set(entries.map((e) => e.card_id as string))];
-  const { data: ownedRows, error: ownedError } = await supabase
-    .from("owned_copies")
-    .select("card_id")
-    .eq("user_id", userId)
-    .in("card_id", cardIds);
-  if (ownedError) throw ownedError;
-
-  const ownedCardIds = new Set((ownedRows ?? []).map((r) => r.card_id as string));
+  const ownedRows = await listOwnedCopiesForUser(userId);
+  const ownedCardIds = new Set(ownedRows.map((r) => r.card_id));
 
   return entries.map((entry) => {
     const row = entry as {

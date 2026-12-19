@@ -1,6 +1,7 @@
 import { upsertSetFromSearch } from "@/lib/adapters/cache";
 import { enqueueCardIdsForPricing } from "@/lib/api/card-price-jobs";
 import { createClient } from "@/lib/supabase/client";
+import { selectInChunks } from "@/lib/supabase/query-chunks";
 import {
   enrichTcgOsSetPayload,
   parseLocalIdFromTcgOsCardName,
@@ -269,12 +270,18 @@ export async function persistTcgOsSetToCollection(
   if (cardErr) throw new Error(cardErr.message);
 
   const externalIds = payload.cards.map((card) => externalId(card.productId));
-  const { data: cards, error: readErr } = await supabase
-    .from("cards")
-    .select("id, external_id")
-    .eq("source_id", "manual")
-    .in("external_id", externalIds);
-  if (readErr) throw new Error(readErr.message);
+  let cards: { id: string; external_id: string }[] = [];
+  try {
+    cards = await selectInChunks(externalIds, (chunk) =>
+      supabase
+        .from("cards")
+        .select("id, external_id")
+        .eq("source_id", "manual")
+        .in("external_id", chunk),
+    );
+  } catch (readErr) {
+    throw new Error(readErr instanceof Error ? readErr.message : "Could not load saved cards");
+  }
 
   const idByExternal = new Map(
     (cards ?? []).map((card) => [card.external_id as string, card.id as string]),
@@ -286,12 +293,20 @@ export async function persistTcgOsSetToCollection(
     throw new Error("Could not save every card from this set");
   }
 
-  const { data: existing, error: existingErr } = await supabase
-    .from("collection_entries")
-    .select("card_id")
-    .eq("collection_id", collectionId)
-    .in("card_id", orderedIds);
-  if (existingErr) throw new Error(existingErr.message);
+  let existing: { card_id: string }[] = [];
+  try {
+    existing = await selectInChunks(orderedIds, (chunk) =>
+      supabase
+        .from("collection_entries")
+        .select("card_id")
+        .eq("collection_id", collectionId)
+        .in("card_id", chunk),
+    );
+  } catch (existingErr) {
+    throw new Error(
+      existingErr instanceof Error ? existingErr.message : "Could not load collection cards",
+    );
+  }
 
   const already = new Set((existing ?? []).map((row) => row.card_id as string));
   const missing = orderedIds.filter((id) => !already.has(id));

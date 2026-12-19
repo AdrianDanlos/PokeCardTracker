@@ -1,5 +1,6 @@
 const TCGPLAYER_DETAILS = "https://mp-search-api.tcgplayer.com/v2/product";
 const TCGPLAYER_LISTINGS = "https://mp-search-api.tcgplayer.com/v1/product";
+const TCGPLAYER_PRICE_HISTORY = "https://infinite-api.tcgplayer.com/price/history";
 const MAX_IDS = 50;
 const CONCURRENCY = 2;
 const REQUEST_GAP_MS = 80;
@@ -20,14 +21,56 @@ function parseIds(raw) {
   return out;
 }
 
-function firstFiniteNumber(...values) {
-  for (const v of values) {
-    if (typeof v === "number" && Number.isFinite(v)) return v;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function parsePositiveMarketPrice(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : null;
   }
   return null;
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function latestMarketFromBuckets(buckets) {
+  if (!buckets?.length) return null;
+  for (const bucket of buckets) {
+    const price = parsePositiveMarketPrice(bucket.marketPrice);
+    if (price != null) return price;
+  }
+  return null;
+}
+
+function marketForCondition(rows, condition) {
+  const matching = rows.filter((r) => r.condition === condition);
+  if (matching.length === 0) return null;
+  const holo = matching.find((r) => r.variant === "Holofoil");
+  const row = holo ?? matching[0];
+  return latestMarketFromBuckets(row.buckets);
+}
+
+/** Heavily Played market if present, else Moderately Played. */
+function pickHpOrMpMarketFromDetailedHistory(body) {
+  const rows = body?.result ?? [];
+  const hp = marketForCondition(rows, "Heavily Played");
+  if (hp != null) return hp;
+  return marketForCondition(rows, "Moderately Played");
+}
+
+async function hpOrMpMarketUsd(productId) {
+  const res = await fetch(
+    `${TCGPLAYER_PRICE_HISTORY}/${productId}/detailed?range=month`,
+    {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": BROWSER_UA,
+      },
+    },
+  );
+  if (!res.ok) return null;
+  const body = await res.json();
+  return pickHpOrMpMarketFromDetailedHistory(body);
+}
 
 async function cheapestListingTotalUsd(productId) {
   const numericId = Number(productId);
@@ -84,7 +127,8 @@ async function cheapestListingTotalUsd(productId) {
 
 function finiteUsd(...values) {
   for (const v of values) {
-    if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+    const p = parsePositiveMarketPrice(v);
+    if (p != null) return p;
   }
   return null;
 }
@@ -106,13 +150,16 @@ async function marketFromDetails(productId) {
   );
 }
 
+/** HP/MP market from history, else cheapest listing total, else details market. */
 async function tcgplayerUsdForProductId(productId) {
+  const hpMp = await hpOrMpMarketUsd(productId);
+  if (hpMp != null) return hpMp;
   const fromListings = await cheapestListingTotalUsd(productId);
   if (fromListings != null) return fromListings;
   return marketFromDetails(productId);
 }
 
-async function cheapestPricesForIds(ids) {
+async function tcgplayerUsdPricesForIds(ids) {
   const prices = {};
   let index = 0;
   async function worker() {
@@ -137,7 +184,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const prices = await cheapestPricesForIds(ids);
+    const prices = await tcgplayerUsdPricesForIds(ids);
     res.setHeader("Cache-Control", "private, no-store");
     res.status(200).json({ prices });
   } catch {
