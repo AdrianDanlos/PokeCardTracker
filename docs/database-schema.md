@@ -42,7 +42,7 @@ Catalog or manual cards. Unique on `(source_id, external_id)`. Several manual ro
 | `external_id` | TCGdex id, `tcgplayer-{productId}`, or null. |
 | `tcgdex_id` | TCGdex card id for pricing (`GET /v2/{lang}/cards/{id}`). Japanese rows use `ja` ids (e.g. `SV2a-201`); English catalog rows match `external_id`. Null when not resolved. |
 | `cardmarket_eur` | Cardmarket low (EUR) from TCGdex; shown when present. |
-| `tcgplayer_usd` | TCGplayer USD: Heavily Played market when available, else Moderately Played market, else cheapest listing or details market. Shown when Cardmarket is missing. |
+| `tcgplayer_usd` | TCGplayer USD: Moderately Played market when available, else Heavily Played market, else cheapest listing or details market. Shown when Cardmarket is missing. |
 | `prices_fetched_at` | Last price fetch attempt. Null = not fetched yet. |
 | `set_id` | Nullable FK to `sets`. |
 | `name`, `language` | App language code is `jp` or `en` (not TCGdex’s `ja`). |

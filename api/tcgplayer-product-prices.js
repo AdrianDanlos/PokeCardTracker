@@ -49,12 +49,12 @@ function marketForCondition(rows, condition) {
   return latestMarketFromBuckets(row.buckets);
 }
 
-/** Heavily Played market if present, else Moderately Played. */
+/** Moderately Played market if present, else Heavily Played. */
 function pickHpOrMpMarketFromDetailedHistory(body) {
   const rows = body?.result ?? [];
-  const hp = marketForCondition(rows, "Heavily Played");
-  if (hp != null) return hp;
-  return marketForCondition(rows, "Moderately Played");
+  const mp = marketForCondition(rows, "Moderately Played");
+  if (mp != null) return mp;
+  return marketForCondition(rows, "Heavily Played");
 }
 
 async function hpOrMpMarketUsd(productId) {
@@ -150,7 +150,7 @@ async function marketFromDetails(productId) {
   );
 }
 
-/** HP/MP market from history, else cheapest listing total, else details market. */
+/** MP/HP market from history, else cheapest listing total, else details market. */
 async function tcgplayerUsdForProductId(productId) {
   const hpMp = await hpOrMpMarketUsd(productId);
   if (hpMp != null) return hpMp;
