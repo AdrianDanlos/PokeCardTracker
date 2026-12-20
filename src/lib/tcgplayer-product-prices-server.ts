@@ -1,4 +1,4 @@
-/** Server-side TCGplayer USD: MP/HP market, else cheapest listing, else product details market. */
+/** Server-side TCGplayer USD: HP/MP market, else cheapest listing, else product details market. */
 
 const TCGPLAYER_DETAILS = "https://mp-search-api.tcgplayer.com/v2/product";
 const TCGPLAYER_LISTINGS = "https://mp-search-api.tcgplayer.com/v1/product";
@@ -65,14 +65,14 @@ function marketForCondition(
   return latestMarketFromBuckets(row.buckets);
 }
 
-/** Moderately Played market if present, else Heavily Played; from detailed price history JSON. */
+/** Heavily Played market if present, else Moderately Played; from detailed price history JSON. */
 export function pickHpOrMpMarketFromDetailedHistory(body: {
   result?: TcgplayerDetailedHistoryRow[];
 }): number | null {
   const rows = body.result ?? [];
-  const mp = marketForCondition(rows, "Moderately Played");
-  if (mp != null) return mp;
-  return marketForCondition(rows, "Heavily Played");
+  const hp = marketForCondition(rows, "Heavily Played");
+  if (hp != null) return hp;
+  return marketForCondition(rows, "Moderately Played");
 }
 
 async function hpOrMpMarketUsd(productId: string): Promise<number | null> {
@@ -175,7 +175,7 @@ async function marketPriceFromDetails(productId: string): Promise<number | null>
   );
 }
 
-/** MP/HP market from history, else cheapest listing total, else details market. */
+/** HP/MP market from history, else cheapest listing total, else details market. */
 export async function tcgplayerUsdForProductId(productId: string): Promise<number | null> {
   const hpMp = await hpOrMpMarketUsd(productId);
   if (hpMp != null) return hpMp;

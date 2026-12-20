@@ -36,7 +36,7 @@ describe("parsePositiveMarketPrice", () => {
 });
 
 describe("pickHpOrMpMarketFromDetailedHistory", () => {
-  it("returns Moderately Played market when present", () => {
+  it("returns Heavily Played market when present", () => {
     const body = {
       result: [
         {
@@ -51,21 +51,21 @@ describe("pickHpOrMpMarketFromDetailedHistory", () => {
         },
       ],
     };
-    expect(pickHpOrMpMarketFromDetailedHistory(body)).toBe(134.01);
+    expect(pickHpOrMpMarketFromDetailedHistory(body)).toBe(115.99);
   });
 
-  it("falls back to Heavily Played when MP missing", () => {
+  it("falls back to Moderately Played when HP missing", () => {
     const body = {
       result: [
         {
           condition: "Heavily Played",
           variant: "Holofoil",
-          buckets: [{ marketPrice: "129.55" }],
+          buckets: [{ marketPrice: "0" }],
         },
         {
           condition: "Moderately Played",
           variant: "Holofoil",
-          buckets: [{ marketPrice: "0" }],
+          buckets: [{ marketPrice: "129.55" }],
         },
       ],
     };
